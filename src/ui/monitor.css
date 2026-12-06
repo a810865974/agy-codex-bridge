@@ -165,6 +165,19 @@ dt, .muted, .message, th { color: var(--color-text-secondary, var(--muted)); }
 .muted-pill { font-weight: 600; }
 
 .badge[data-state="green"], .badge[data-state="completed"] { color: var(--color-text-success, var(--good)); }
+.active-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.4;
+  white-space: nowrap;
+  color: var(--color-text-success, var(--good));
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+}
 .badge[data-state="yellow"], .pacing { color: var(--color-text-warning, var(--warn)); }
 .badge[data-state="red"], .badge[data-state="failed"] { color: var(--color-text-danger, var(--bad)); }
 .badge[data-state="running"], a { color: var(--color-text-info, var(--accent)); }

@@ -220,6 +220,9 @@ const numberFormatters: Record<Locale, Intl.NumberFormat> = {
 let currentLang: Locale = "zh";
 let busy = false;
 let lastPayload: MonitorPayload | null = null;
+let stateVersion = 0;
+let lastRunsSignature = "";
+let pendingRunsPayload: MonitorPayload | null = null;
 let lastStatusKey: StatusKey | null = "connecting";
 let tooltipAnchor: HTMLElement | null = null;
 
@@ -627,6 +630,7 @@ function hideRunBrief(anchor?: HTMLTableRowElement) {
   briefAnchor = null;
   briefCard.hidden = true;
   stopRunClock();
+  flushPendingRuns();
 }
 
 function runEffortLabel(effort: Run["effort"]) {
@@ -655,17 +659,18 @@ function closeRunDetail(restoreFocus = false) {
   detailCard.hidden = true;
   stopRunClock();
   scheduleAutoRefresh();
+  flushPendingRuns();
 }
 
 function openRunDetail(anchor: HTMLTableRowElement, run: Run, payload: MonitorPayload) {
   if (detailAnchor === anchor) {
     closeRunDetail(true);
-    showRunBrief(anchor, run);
+    if (anchor.isConnected) showRunBrief(anchor, run);
     return;
   }
+  detailAnchor = anchor;
   hideRunBrief();
   hideTooltip();
-  detailAnchor = anchor;
   const strings = t();
   const fields = strings.detailFields;
   const running = isRunning(run);
@@ -745,7 +750,12 @@ function appendRunRow(body: HTMLTableSectionElement, run: Run, payload: MonitorP
   button.setAttribute("aria-haspopup", "dialog");
   if (!running && run.status === "failed") button.classList.add("run-failed");
   row.insertCell().append(button);
-  row.insertCell().textContent = running ? t().runningDuration : `${runDuration(run)}s`;
+  const duration = row.insertCell();
+  if (running) {
+    duration.append(element("span", t().runningDuration, "active-pill"));
+  } else {
+    duration.textContent = `${runDuration(run)}s`;
+  }
   row.insertCell().textContent = running ? "\u2014" : quotaLeft(run, payload);
   row.onclick = () => openRunDetail(row, run, payload);
   row.onpointerenter = (event) => {
@@ -769,7 +779,6 @@ function renderRuns(payload: MonitorPayload) {
     : undefined;
   const visibleTop = visibleRow?.getBoundingClientRect().top;
   const visibleKey = (visibleRow as HTMLTableRowElement | undefined)?.dataset.runKey;
-  hideRunBrief();
   if (!runningJobs.length && !loadedRuns.length) {
     recentRuns.replaceChildren(element("p", strings.noRuns, "muted"));
     return;
@@ -804,6 +813,28 @@ function mergeRunHistory(telemetry: MonitorPayload["telemetry"]) {
   hasMore = telemetry.hasMore && loadedRuns.length < historyTotal;
 }
 
+function runsSignature(payload: MonitorPayload): string {
+  const { runningJobs, telemetry } = payload;
+  const newest = telemetry.recentRuns[0];
+  return JSON.stringify([
+    runningJobs.map(({ jobId, startedAt, event, effort, model }) => [jobId, startedAt, event, effort, model]),
+    telemetry.totalRuns,
+    telemetry.completedCount,
+    telemetry.rolling24h.percentDrop,
+    newest && [newest.jobId, newest.threadId, newest.ts, newest.status, newest.durationMs, newest.minRemainingPercent],
+  ]);
+}
+
+function flushPendingRuns() {
+  if (!pendingRunsPayload || detailAnchor || briefAnchor || pointerActive || loadingMore || busy) return;
+  const payload = pendingRunsPayload;
+  pendingRunsPayload = null;
+  mergeRunHistory(payload.telemetry);
+  lastPayload = payload;
+  lastRunsSignature = runsSignature(payload);
+  renderRuns(payload);
+}
+
 async function readRunsPage(offset: number, limit: number): Promise<RunsPage> {
   const result = await app.callServerTool({ name: "codex_monitor_load_runs", arguments: { offset, limit } });
   if (result.isError || !result.structuredContent) throw new Error("Could not load Codex runs.");
@@ -829,11 +860,12 @@ async function loadMoreRuns() {
   if (!lastPayload || !hasMore || loadingMore || busy || silentRefreshing || detailAnchor ||
       recentRuns.scrollTop + recentRuns.clientHeight < recentRuns.scrollHeight - 24) return;
   const payload = lastPayload;
+  const version = stateVersion;
   let refreshHistory = false;
   loadingMore = true;
   try {
     const page = await readRunsPage(loadedRuns.length, RUNS_PAGE_SIZE);
-    if (lastPayload !== payload) return;
+    if (version !== stateVersion) return;
     if (page.total !== historyTotal) {
       // A new head shifts every offset. Refresh it before requesting this page again.
       refreshHistory = true;
@@ -851,6 +883,7 @@ async function loadMoreRuns() {
     showStatus("updateRetryError");
   } finally {
     loadingMore = false;
+    flushPendingRuns();
     if (refreshHistory) void runSilentRefresh();
   }
 }
@@ -866,9 +899,12 @@ document.addEventListener("pointerdown", () => {
 }, { capture: true });
 window.addEventListener("pointerup", () => {
   pointerActive = false;
+  // Let a row click open its detail before replacing the table.
+  if (pendingRunsPayload) window.setTimeout(flushPendingRuns, 0);
 }, { capture: true });
 window.addEventListener("pointercancel", () => {
   pointerActive = false;
+  flushPendingRuns();
 }, { capture: true });
 
 document.addEventListener("pointerdown", (event) => {
@@ -944,50 +980,50 @@ function scheduleAutoRefresh() {
 
 async function runSilentRefresh() {
   if (silentRefreshing) return;
-  if (
-    !connected ||
-    document.hidden ||
-    busy ||
-    briefAnchor ||
-    detailAnchor ||
-    pointerActive ||
-    loadingMore ||
-    customSelects.some((select) => select.isOpen())
-  ) {
+  if (!connected || document.hidden || busy) {
     scheduleAutoRefresh();
     return;
   }
   clearAutoRefresh();
   silentRefreshing = true;
-  const previousPayload = lastPayload;
+  const version = stateVersion;
   try {
     const result = await app.callServerTool({ name: "codex_monitor_refresh", arguments: { refresh: false } });
+    if (version !== stateVersion || busy) return;
     if (result.isError || !result.structuredContent) return;
-    const payload = await fillRunHistoryGap(result.structuredContent as MonitorPayload);
-    if (
-      !busy &&
-      !briefAnchor &&
-      !detailAnchor &&
-      !pointerActive &&
-      !customSelects.some((select) => select.isOpen()) &&
-      lastPayload === previousPayload &&
-      payload
-    ) {
-      render(payload);
+    const payload = result.structuredContent as MonitorPayload;
+    renderQuota(payload.quota);
+    if (!customSelects.some((select) => select.isOpen())) renderSettings(payload);
+    dashboard.hidden = false;
+
+    const nextSig = runsSignature(payload);
+    pendingRunsPayload = null;
+    if (nextSig === lastRunsSignature) {
+      lastPayload = payload;
+      return;
     }
+
+    const withHistory = await fillRunHistoryGap(payload);
+    if (version !== stateVersion || busy || !withHistory) return;
+    pendingRunsPayload = withHistory;
+    flushPendingRuns();
   } catch {
     // Ignore transient errors during background polling.
   } finally {
     silentRefreshing = false;
     scheduleAutoRefresh();
-    if (recentRuns.scrollTop > 0) void loadMoreRuns();
+    if (version === stateVersion && recentRuns.scrollTop > 0) void loadMoreRuns();
   }
 }
 
 function render(payload: MonitorPayload, syncHistory = true) {
+  stateVersion++;
+  pendingRunsPayload = null;
   closeRunDetail();
+  hideRunBrief();
   if (syncHistory) mergeRunHistory(payload.telemetry);
   lastPayload = payload;
+  lastRunsSignature = runsSignature(payload);
   renderSettings(payload);
   renderDashboard(payload);
   scheduleAutoRefresh();
@@ -995,6 +1031,7 @@ function render(payload: MonitorPayload, syncHistory = true) {
 
 function applyLocale() {
   closeRunDetail();
+  hideRunBrief();
   const strings = t();
   document.documentElement.lang = strings.htmlLang;
   document.title = strings.appTitle;
@@ -1047,6 +1084,7 @@ function setBusy(value: boolean) {
 
 async function updateMonitor(name: string, args: Record<string, unknown>, progressKey: StatusKey) {
   if (busy) return;
+  stateVersion++;
   setBusy(true);
   showStatus(progressKey);
   try {
@@ -1072,6 +1110,7 @@ async function updateMonitor(name: string, args: Record<string, unknown>, progre
     showStatus("updateRetryError");
   } finally {
     setBusy(false);
+    flushPendingRuns();
   }
 }
 
@@ -1119,7 +1158,6 @@ window.addEventListener("focus", () => {
   if (focusTimer !== null) window.clearTimeout(focusTimer);
   focusTimer = window.setTimeout(() => {
     focusTimer = null;
-    if (briefAnchor || detailAnchor || pointerActive) return;
     void runSilentRefresh();
   }, 150);
 });
