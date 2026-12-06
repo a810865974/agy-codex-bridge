@@ -42,11 +42,9 @@ const MESSAGES = {
     planLabel: "套餐类型",
     creditsLabel: "重置券",
     jobsTitle: "活动与近期任务",
-    telemetryTitle: "24 小时遥测",
-    runsLabel: "运行次数",
-    dropLabel: "额度消耗",
-    recentRunsTitle: "近期运行记录",
-    recentRunsAria: "近期 Codex 运行记录",
+    recentRunsTitle: "24 小时运行记录",
+    formatQuotaDrop: (pct: string) => `消耗 ${pct}%`,
+    recentRunsAria: "24 小时 Codex 运行记录",
     connecting: "正在连接 Codex 监控面板…",
     loading: "正在加载监控面板…",
     refreshing: "正在刷新…",
@@ -127,11 +125,9 @@ const MESSAGES = {
     planLabel: "Plan",
     creditsLabel: "Reset credits",
     jobsTitle: "Active & recent jobs",
-    telemetryTitle: "24h telemetry",
-    runsLabel: "Runs",
-    dropLabel: "Quota drop",
-    recentRunsTitle: "Recent runs",
-    recentRunsAria: "Recent Codex runs",
+    recentRunsTitle: "24h runs",
+    formatQuotaDrop: (pct: string) => `Drop ${pct}%`,
+    recentRunsAria: "24h Codex runs",
     connecting: "Connecting to Codex Monitor…",
     loading: "Loading monitor…",
     refreshing: "Refreshing…",
@@ -190,8 +186,10 @@ const MESSAGES = {
 const app = new App({ name: "Codex Monitor", version: "1.0.0" });
 const refresh = document.querySelector<HTMLButtonElement>("#refresh")!;
 const langToggle = document.querySelector<HTMLButtonElement>("#lang-toggle")!;
+const dispatchModeField = document.getElementById("dispatch-mode-field")!;
 const dispatchModeSelect = document.querySelector<HTMLSelectElement>("#dispatch-mode-select")!;
 const defaultEffortSelect = document.querySelector<HTMLSelectElement>("#default-effort-select")!;
+const worktreeSettingRow = document.getElementById("worktree-setting-row")!;
 const isolateWorktreeToggle = document.querySelector<HTMLInputElement>("#isolate-worktree-toggle")!;
 const dashboard = document.getElementById("dashboard")!;
 const message = document.getElementById("message")!;
@@ -370,16 +368,15 @@ function renderJobs(sessionJobs: MonitorPayload["jobs"]) {
 }
 
 const EFFORT_SHORT: Record<string, string> = {
-  low: "l",
-  medium: "m",
-  high: "h",
-  ultra: "u",
+  low: "L",
+  medium: "M",
+  high: "H",
+  ultra: "U",
 };
 
 function renderTelemetry(telemetry: MonitorPayload["telemetry"]) {
   const strings = t();
-  setText("run-count", formatNumber(telemetry.rolling24h.runCount));
-  setText("percent-drop", `${formatNumber(telemetry.rolling24h.percentDrop)}%`);
+  setText("telemetry-drop", strings.formatQuotaDrop(formatNumber(telemetry.rolling24h.percentDrop)));
   setCountPill("recent-runs-count", telemetry.recentRuns.length);
   recentRuns.replaceChildren();
   if (telemetry.recentRuns.length === 0) {
@@ -400,14 +397,14 @@ function renderTelemetry(telemetry: MonitorPayload["telemetry"]) {
     row.insertCell().textContent = formatDate(run.ts);
     const details = row.insertCell();
     const eventLabel = strings.events[run.event] ?? run.event.replace(/_/g, " ");
-    const effortShort = EFFORT_SHORT[run.effort] ?? run.effort;
+    const effortShort = EFFORT_SHORT[run.effort] ?? run.effort.toUpperCase();
     const cell = element("div", undefined, "run-cell");
     cell.append(
       element("span", eventLabel, run.status === "failed" ? "run-event run-failed" : "run-event"),
       element("span", effortShort, "run-effort")
     );
     details.append(cell);
-    row.insertCell().textContent = `${formatNumber(run.durationMs / 1000)}s`;
+    row.insertCell().textContent = `${Math.round(run.durationMs / 1000)}s`;
     row.insertCell().textContent = run.minRemainingPercent === null ? "—" : `${formatNumber(run.minRemainingPercent)}%`;
   }
   recentRuns.append(table);
@@ -416,7 +413,10 @@ function renderTelemetry(telemetry: MonitorPayload["telemetry"]) {
 function renderSettingsDetails() {
   const strings = t();
   const mode = dispatchModeSelect.value as DispatchMode;
-  setText("dispatch-mode-hint", strings.dispatchModes[mode].hint);
+  const modeHint = strings.dispatchModes[mode].hint;
+  dispatchModeField.title = modeHint;
+  dispatchModeSelect.title = modeHint;
+  worktreeSettingRow.title = strings.isolateWorktreeHint;
   setText("isolate-worktree-state", isolateWorktreeToggle.checked ? strings.isolateWorktreeOn : strings.isolateWorktreeOff);
 }
 
@@ -452,7 +452,6 @@ function applyLocale() {
   setText("dispatch-mode-label", strings.dispatchModeLabel);
   setText("default-effort-label", strings.defaultEffortLabel);
   setText("isolate-worktree-label", strings.isolateWorktreeLabel);
-  setText("isolate-worktree-hint", strings.isolateWorktreeHint);
   for (const option of dispatchModeSelect.options) {
     option.textContent = strings.dispatchModes[option.value as DispatchMode].label;
   }
@@ -463,9 +462,6 @@ function applyLocale() {
   setText("plan-label", strings.planLabel);
   setText("credits-label", strings.creditsLabel);
   setText("jobs-title", strings.jobsTitle);
-  setText("telemetry-title", strings.telemetryTitle);
-  setText("runs-label", strings.runsLabel);
-  setText("drop-label", strings.dropLabel);
   setText("recent-runs-title", strings.recentRunsTitle);
   if (lastStatusKey) {
     showStatus(lastStatusKey);

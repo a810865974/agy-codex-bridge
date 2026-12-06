@@ -49,15 +49,14 @@ const html = `<!doctype html>
         <div id="windows" class="windows"></div>
         <p id="pacing" class="pacing" hidden></p>
         <div class="dispatch-policy">
-          <div class="dispatch-field">
+          <div id="dispatch-mode-field" class="dispatch-field">
             <label id="dispatch-mode-label" for="dispatch-mode-select">派发策略</label>
-            <select id="dispatch-mode-select" aria-describedby="dispatch-mode-hint">
+            <select id="dispatch-mode-select">
               <option value="auto">智能自动</option>
               <option value="all_code">全编程交给 Codex</option>
               <option value="review_only">仅只读审查</option>
               <option value="off">关闭自动（仅手动）</option>
             </select>
-            <p id="dispatch-mode-hint" class="muted" aria-live="polite"></p>
           </div>
           <div class="dispatch-field">
             <label id="default-effort-label" for="default-effort-select">Codex 推理强度</label>
@@ -68,11 +67,8 @@ const html = `<!doctype html>
               <option value="high">高</option>
             </select>
           </div>
-          <label class="worktree-setting" for="isolate-worktree-toggle">
-            <div class="worktree-copy">
-              <span id="isolate-worktree-label">Worktree 隔离</span>
-              <span id="isolate-worktree-hint" class="muted">写任务在独立 Git worktree 中执行</span>
-            </div>
+          <label id="worktree-setting-row" class="worktree-setting" for="isolate-worktree-toggle">
+            <span id="isolate-worktree-label">Worktree 隔离</span>
             <div class="worktree-control">
               <span id="isolate-worktree-state" class="muted" aria-hidden="true">已关闭</span>
               <input id="isolate-worktree-toggle" type="checkbox" role="switch" aria-labelledby="isolate-worktree-label">
@@ -87,16 +83,14 @@ const html = `<!doctype html>
         </header>
         <div id="jobs" class="scroll-box jobs-scroll"></div>
       </section>
-      <section class="panel telemetry" aria-labelledby="telemetry-title">
-        <h2 id="telemetry-title">24 小时遥测</h2>
-        <dl class="facts">
-          <div><dt id="runs-label">运行次数</dt><dd id="run-count"></dd></div>
-          <div><dt id="drop-label">额度消耗</dt><dd id="percent-drop"></dd></div>
-        </dl>
-        <div class="subsection-header">
-          <h3 id="recent-runs-title">近期运行记录</h3>
-          <span id="recent-runs-count" class="count-pill" hidden></span>
-        </div>
+      <section class="panel telemetry" aria-labelledby="recent-runs-title">
+        <header class="section-header">
+          <h2 id="recent-runs-title">24 小时运行记录</h2>
+          <div class="header-meta">
+            <span id="telemetry-drop" class="muted-pill"></span>
+            <span id="recent-runs-count" class="count-pill" hidden></span>
+          </div>
+        </header>
         <div id="recent-runs" class="scroll-box runs-scroll"></div>
       </section>
     </div>
