@@ -91,6 +91,13 @@ const html = `<!doctype html>
               <input id="isolate-worktree-toggle" type="checkbox" role="switch" aria-labelledby="isolate-worktree-label">
             </div>
           </label>
+          <label id="write-sandbox-setting-row" class="worktree-setting" for="write-sandbox-toggle">
+            <span id="write-sandbox-label">写入沙箱</span>
+            <div class="worktree-control">
+              <span id="write-sandbox-state" class="muted" aria-hidden="true">工作区沙箱</span>
+              <input id="write-sandbox-toggle" type="checkbox" role="switch" aria-labelledby="write-sandbox-label">
+            </div>
+          </label>
         </div>
       </section>
       <section class="panel telemetry" aria-labelledby="recent-runs-title">

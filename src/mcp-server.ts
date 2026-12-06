@@ -18,7 +18,6 @@ import type {
   JobActivity,
   JobRecord,
   L0DigestCard,
-  SandboxMode,
   TelemetryEntry,
   TokenUsage,
   WhipInput,
@@ -241,6 +240,7 @@ server.registerTool(
       codexModel: z.string().min(1).optional(),
       codexEffort: z.enum(["auto", "low", "medium", "high", "xhigh"]).optional(),
       isolateWorktree: z.boolean().optional(),
+      writeSandbox: z.enum(["workspace-write", "full-access"]).optional(),
       autoDispatch: z.boolean().optional(),
     },
     _meta: { ui: { visibility: ["app"] } },
@@ -305,7 +305,10 @@ server.tool(
   },
   async (input) => {
     const live = codexConfig.read();
-    const preference = currentEffort(settingsStore.get().defaultEffort, live.reasoningEffort);
+    const settings = settingsStore.get();
+    const preference = currentEffort(settings.defaultEffort, live.reasoningEffort);
+    const resolvedSandbox = input.sandbox === "read-only" ? "read-only"
+      : input.sandbox === "full-access" ? "full-access" : settings.writeSandbox;
     const model = input.model ?? live.model ?? undefined;
     const requestedEffort = input.effort ?? (preference === "auto" ? "medium" : toEffortLevel(preference));
     const { effort: supportedEffort } = resolveSupportedEffort(requestedEffort, model, await getModels());
@@ -313,6 +316,7 @@ server.tool(
       ...input,
       model,
       effort: supportedEffort,
+      sandbox: resolvedSandbox,
     };
     const worktreeRequested = Boolean(input.worktree);
     const { snapshot, decision } = await quotaGuard.evaluateDispatch(dispatch, countActiveWorktrees());
@@ -332,7 +336,7 @@ server.tool(
         task: dispatch.task,
         resultSummary: summary,
         effort: dispatch.effort ?? "medium",
-        sandbox: input.sandbox ?? "workspace-write",
+        sandbox: resolvedSandbox,
         durationMs: 0,
         status: "circuit_open",
         autoHealCount: 0,
@@ -356,7 +360,6 @@ server.tool(
 
     const baseCwd = path.resolve(input.cwd ?? process.cwd());
     const jobId = `job_${crypto.randomBytes(4).toString("hex")}`;
-    const sandbox: SandboxMode = input.sandbox ?? "workspace-write";
     const effort: EffortLevel = decision.effectiveEffort;
 
     const record: JobRecord = {
@@ -369,7 +372,7 @@ server.tool(
       worktreeRequested,
       round: 1,
       maxWhips: decision.maxWhips,
-      sandbox,
+      sandbox: resolvedSandbox,
       effort,
       status: "running",
       startedAt: Date.now(),
@@ -558,7 +561,7 @@ server.tool(
       content: [
         {
           type: "text",
-          text: `${header}\nplan=${snapshot.planType ?? "unknown"} | reset_credits=${snapshot.resetCreditsAvailable} | policy=${s.dispatchMode} | model=${live.model ?? "default"} | effort=${currentEffort(s.defaultEffort, live.reasoningEffort)} | worktree=${s.isolateWorktree ? "ON" : "OFF"}`,
+          text: `${header}\nplan=${snapshot.planType ?? "unknown"} | reset_credits=${snapshot.resetCreditsAvailable} | policy=${s.dispatchMode} | model=${live.model ?? "default"} | effort=${currentEffort(s.defaultEffort, live.reasoningEffort)} | worktree=${s.isolateWorktree ? "ON" : "OFF"} | write_sandbox=${s.writeSandbox}`,
         },
       ],
     };

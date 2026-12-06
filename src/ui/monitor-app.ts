@@ -44,6 +44,10 @@ const MESSAGES = {
     isolateWorktreeHint: "写任务在独立 Git worktree 中执行",
     isolateWorktreeOn: "已开启",
     isolateWorktreeOff: "已关闭",
+    writeSandboxLabel: "写入沙箱",
+    writeSandboxHint: "完全访问可避免 Windows 沙箱权限报错；只读审阅始终锁定只读",
+    writeSandboxFull: "完全访问",
+    writeSandboxWorkspace: "工作区沙箱",
     planLabel: "套餐类型",
     creditsLabel: "重置券",
     recentRunsTitle: "运行记录",
@@ -141,6 +145,10 @@ const MESSAGES = {
     isolateWorktreeHint: "Run write tasks in an isolated Git worktree",
     isolateWorktreeOn: "ON",
     isolateWorktreeOff: "OFF",
+    writeSandboxLabel: "Write sandbox",
+    writeSandboxHint: "Full access avoids Windows sandbox ACL errors; read-only reviews always stay read-only",
+    writeSandboxFull: "Full access",
+    writeSandboxWorkspace: "Workspace",
     planLabel: "Plan",
     creditsLabel: "Reset credits",
     recentRunsTitle: "Runs",
@@ -226,6 +234,8 @@ const defaultEffortTrigger = document.querySelector<HTMLButtonElement>("#default
 const defaultEffortMenu = document.querySelector<HTMLUListElement>("#default-effort-menu")!;
 const worktreeSettingRow = document.getElementById("worktree-setting-row")!;
 const isolateWorktreeToggle = document.querySelector<HTMLInputElement>("#isolate-worktree-toggle")!;
+const writeSandboxLabel = document.getElementById("write-sandbox-label")!;
+const writeSandboxToggle = document.querySelector<HTMLInputElement>("#write-sandbox-toggle")!;
 const tooltip = document.getElementById("ui-tooltip")!;
 const dashboard = document.getElementById("dashboard")!;
 const message = document.getElementById("message")!;
@@ -457,6 +467,7 @@ bindTooltip(dispatchModeTrigger, () =>
   dispatchModeSelect.isOpen() ? undefined : t().dispatchModes[dispatchModeSelect.value as DispatchMode].hint
 );
 bindTooltip(worktreeSettingRow, () => t().isolateWorktreeHint);
+bindTooltip(writeSandboxLabel, () => t().writeSandboxHint);
 
 document.addEventListener("pointerdown", (event) => {
   const target = event.target as HTMLElement | null;
@@ -1021,6 +1032,7 @@ document.addEventListener("scroll", repositionRunCards, { capture: true, passive
 function renderSettingsDetails() {
   const strings = t();
   setText("isolate-worktree-state", isolateWorktreeToggle.checked ? strings.isolateWorktreeOn : strings.isolateWorktreeOff);
+  setText("write-sandbox-state", writeSandboxToggle.checked ? strings.writeSandboxFull : strings.writeSandboxWorkspace);
 }
 
 function renderSettings(payload: MonitorPayload | null) {
@@ -1035,6 +1047,7 @@ function renderSettings(payload: MonitorPayload | null) {
   codexModelSelect.setDisabled(busy || !config?.models.length);
   defaultEffortSelect.setValue(config?.reasoningEffort ?? "auto");
   isolateWorktreeToggle.checked = settings?.isolateWorktree ?? false;
+  writeSandboxToggle.checked = settings?.writeSandbox === "full-access";
   renderSettingsDetails();
 }
 
@@ -1145,6 +1158,7 @@ function applyLocale() {
   setText("codex-model-label", strings.codexModelLabel);
   setText("default-effort-label", strings.defaultEffortLabel);
   setText("isolate-worktree-label", strings.isolateWorktreeLabel);
+  writeSandboxLabel.textContent = strings.writeSandboxLabel;
   dispatchModeSelect.setOptions(
     (Object.keys(strings.dispatchModes) as DispatchMode[]).map((value) => ({
       value,
@@ -1178,6 +1192,7 @@ function setBusy(value: boolean) {
   codexModelSelect.setDisabled(value || !lastPayload?.codexConfig.models.length);
   defaultEffortSelect.setDisabled(value);
   isolateWorktreeToggle.disabled = value;
+  writeSandboxToggle.disabled = value;
   for (const button of detailCard.querySelectorAll<HTMLButtonElement>("[data-cancel-job]")) {
     button.disabled = value;
   }
@@ -1243,6 +1258,9 @@ app.ontoolresult = (result) => {
 app.onhostcontextchanged = (context) => applyContext(context);
 refresh.onclick = () => void updateMonitor("codex_monitor_refresh", { refresh: true }, "refreshing");
 isolateWorktreeToggle.onchange = () => void saveSettings({ isolateWorktree: isolateWorktreeToggle.checked });
+writeSandboxToggle.onchange = () => void saveSettings({
+  writeSandbox: writeSandboxToggle.checked ? "full-access" : "workspace-write",
+});
 langToggle.onclick = () => {
   currentLang = currentLang === "zh" ? "en" : "zh";
   applyLocale();
