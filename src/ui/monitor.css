@@ -163,10 +163,6 @@ dt, .muted, .message, th { color: var(--color-text-secondary, var(--muted)); }
   color: var(--color-text-secondary, var(--muted));
 }
 .muted-pill { font-weight: 600; }
-.running-pill {
-  color: var(--color-text-info, var(--accent));
-  background: color-mix(in srgb, currentColor 10%, transparent);
-}
 
 .badge[data-state="green"], .badge[data-state="completed"] { color: var(--color-text-success, var(--good)); }
 .badge[data-state="yellow"], .pacing { color: var(--color-text-warning, var(--warn)); }

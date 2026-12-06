@@ -97,7 +97,6 @@ const html = `<!doctype html>
         <header class="section-header">
           <h2 id="recent-runs-title">运行记录</h2>
           <div class="header-meta">
-            <span id="running-runs-count" class="count-pill running-pill" hidden></span>
             <span id="completed-runs-count" class="count-pill"></span>
             <span id="telemetry-drop" class="muted-pill"></span>
           </div>

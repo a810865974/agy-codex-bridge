@@ -6,6 +6,8 @@ import type { L0DigestCard, VerifyResult } from "./types.js";
 
 const L0_MAX_CHARS = 3000;
 const VERIFY_EXCERPT_MAX_CHARS = 800;
+const DIAGNOSTIC_LOCATION = /\S+\.[a-zA-Z0-9]+:\d+|\(\d+,\d+\)|\bTS\d{4}\b/;
+const DIAGNOSTIC_MARKER = /(?:^|\s)(?:FAIL|ERROR|AssertionError|TypeError|SyntaxError|ReferenceError|not ok\b|✖|×)/i;
 
 /** Strips ANSI escape sequences and carriage-return progress overwrites. */
 export function stripAnsiAndProgress(text: string): string {
@@ -19,28 +21,43 @@ export function stripAnsiAndProgress(text: string): string {
     .join("\n");
 }
 
-/**
- * Compacts verification output: `PASS (1.2s)` on success, or head-5 + tail-15 lines
- * (hard-capped at 800 chars) on failure.
- */
+/** Compacts failure output around the first diagnostic and its following context. */
 export function formatFailureExcerpt(rawOutput: string): string {
   const clean = stripAnsiAndProgress(rawOutput).trim();
   if (!clean) return "(no output)";
 
-  const lines = clean.split("\n").filter((l) => l.trim().length > 0);
-  let excerpt: string;
-  if (lines.length <= 20) {
-    excerpt = lines.join("\n");
-  } else {
-    const head = lines.slice(0, 5);
-    const tail = lines.slice(-15);
-    excerpt = [...head, `... (${lines.length - 20} lines omitted) ...`, ...tail].join("\n");
+  const groups: { line: string; count: number }[] = [];
+  for (const line of clean.split("\n")) {
+    const previous = groups.at(-1);
+    if (previous?.line === line) previous.count++;
+    else groups.push({ line, count: 1 });
+  }
+  const lines = groups
+    .filter(({ line }) => line.trim().length > 0)
+    .map(({ line, count }) => count === 1 ? line : `${line} (x${count})`);
+
+  let selected = lines;
+  if (lines.length > 20) {
+    const diagnosticStart = lines.findIndex((line) => DIAGNOSTIC_LOCATION.test(line) || DIAGNOSTIC_MARKER.test(line));
+    const ranges = [[0, 3], [lines.length - 5, lines.length]];
+    if (diagnosticStart !== -1) ranges.push([diagnosticStart, diagnosticStart + 10]);
+    ranges.sort(([a], [b]) => a - b);
+
+    selected = [];
+    let end = 0;
+    for (const [start, stop] of ranges) {
+      if (start > end) selected.push(`... (${start - end} lines omitted) ...`);
+      selected.push(...lines.slice(Math.max(start, end), stop));
+      end = Math.max(end, stop);
+    }
   }
 
-  if (excerpt.length > VERIFY_EXCERPT_MAX_CHARS) {
-    excerpt = excerpt.slice(0, VERIFY_EXCERPT_MAX_CHARS - 14) + "\n...(truncated)";
-  }
-  return excerpt;
+  const excerpt = selected.join("\n");
+  if (excerpt.length <= VERIFY_EXCERPT_MAX_CHARS) return excerpt;
+
+  // Budget space for every selected line so long preambles cannot hide the diagnostic or tail.
+  const lineBudget = Math.floor((VERIFY_EXCERPT_MAX_CHARS + 1) / selected.length) - 1;
+  return selected.map((line) => compactText(line, lineBudget)).join("\n");
 }
 
 /** Computes a normalized SHA-256 hash of a failure excerpt for auto-heal deduplication. */
@@ -68,7 +85,16 @@ export function runVerifyCommand(command: string, cwd: string, timeoutSec = 120)
         const durationMs = Date.now() - startedAt;
         const fullOutput = stripAnsiAndProgress(`${stdout ?? ""}\n${stderr ?? ""}`).trim();
         const passed = !error;
-        const exitCode = error && typeof error.code === "number" ? error.code : passed ? 0 : 1;
+        // ExecException types code as numeric, but Node also returns string codes.
+        const code = error?.code as string | number | undefined;
+        let failureKind: VerifyResult["failureKind"];
+        if (error) {
+          if (error.killed) failureKind = "timeout";
+          else if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") failureKind = "buffer";
+          else if (typeof code === "string") failureKind = "spawn";
+          else failureKind = "exit";
+        }
+        const exitCode = typeof code === "number" ? code : passed ? 0 : 1;
         const excerpt = passed
           ? `PASS (${(durationMs / 1000).toFixed(1)}s)`
           : formatFailureExcerpt(fullOutput);
@@ -76,6 +102,7 @@ export function runVerifyCommand(command: string, cwd: string, timeoutSec = 120)
         resolve({
           command,
           passed,
+          ...(failureKind && { failureKind }),
           exitCode,
           durationMs,
           excerpt,

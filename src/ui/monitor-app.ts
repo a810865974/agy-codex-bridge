@@ -47,7 +47,6 @@ const MESSAGES = {
     creditsLabel: "重置券",
     recentRunsTitle: "运行记录",
     formatQuotaDrop: (pct: string) => `消耗 ${pct}%`,
-    runningCount: (count: string) => `运行中 ${count}`,
     completedCount: (count: string) => `已完成 ${count}`,
     recentRunsAria: "Codex 运行记录",
     connecting: "正在连接 Codex 监控面板…",
@@ -79,6 +78,7 @@ const MESSAGES = {
     cancel: "取消任务",
     close: "关闭详情",
     running: "运行中",
+    runningDuration: "活跃",
     elapsed: (seconds: string) => `已运行 ${seconds}s`,
     duration: (seconds: string) => `耗时 ${seconds}s`,
     earlierRun: "早期记录（无任务详情）",
@@ -134,7 +134,6 @@ const MESSAGES = {
     creditsLabel: "Reset credits",
     recentRunsTitle: "Runs",
     formatQuotaDrop: (pct: string) => `Drop ${pct}%`,
-    runningCount: (count: string) => `${count} running`,
     completedCount: (count: string) => `${count} done`,
     recentRunsAria: "Codex runs",
     connecting: "Connecting to Codex Monitor…",
@@ -166,6 +165,7 @@ const MESSAGES = {
     cancel: "Cancel job",
     close: "Close details",
     running: "Running",
+    runningDuration: "Active",
     elapsed: (seconds: string) => `Running ${seconds}s`,
     duration: (seconds: string) => `Duration ${seconds}s`,
     earlierRun: "Earlier run (no details)",
@@ -174,7 +174,7 @@ const MESSAGES = {
     verifyPassed: "Verify passed",
     verifyFailed: "Verify failed",
     jobStatuses: {
-      running: "running",
+      running: "Running",
       completed: "completed",
       failed: "failed",
       timeout: "timed out",
@@ -745,7 +745,7 @@ function appendRunRow(body: HTMLTableSectionElement, run: Run, payload: MonitorP
   const cell = element("div", undefined, "run-cell");
   cell.append(button, element("span", EFFORT_SHORT[run.effort], "run-effort"));
   row.insertCell().append(cell);
-  row.insertCell().textContent = running ? t().running : `${runDuration(run)}s`;
+  row.insertCell().textContent = running ? t().runningDuration : `${runDuration(run)}s`;
   row.insertCell().textContent = running ? "\u2014" : quotaLeft(run, payload);
   row.onclick = () => openRunDetail(row, run, payload);
   row.onpointerenter = (event) => {
@@ -759,9 +759,6 @@ function appendRunRow(body: HTMLTableSectionElement, run: Run, payload: MonitorP
 function renderRuns(payload: MonitorPayload) {
   const strings = t();
   const { telemetry, runningJobs } = payload;
-  const runningCount = document.getElementById("running-runs-count")!;
-  runningCount.hidden = runningJobs.length === 0;
-  runningCount.textContent = strings.runningCount(formatNumber(runningJobs.length));
   setText("completed-runs-count", strings.completedCount(formatNumber(telemetry.completedCount)));
   setText("telemetry-drop", strings.formatQuotaDrop(formatNumber(telemetry.rolling24h.percentDrop)));
 

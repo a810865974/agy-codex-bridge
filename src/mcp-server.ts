@@ -8,13 +8,13 @@ import { z } from "zod";
 import { discoverCodexBinary } from "./binary-discovery.js";
 import { CodexConfigStore, type CodexEffort } from "./codex-config.js";
 import { CodexRpcClient, type CodexModel } from "./codex-rpc.js";
+import { buildAnchoredPrompt, downgradeHealEffort, resolveSupportedEffort } from "./dispatch-helpers.js";
 import { QuotaGuard, YELLOW_WORKTREE_BLOCK_REASON } from "./quota-guard.js";
 import { SettingsStore, type DefaultEffortSetting } from "./settings.js";
 import { TelemetryStore } from "./telemetry.js";
 import type {
   DispatchInput,
   EffortLevel,
-  FileAnchor,
   JobRecord,
   L0DigestCard,
   SandboxMode,
@@ -303,10 +303,13 @@ server.tool(
   async (input) => {
     const live = codexConfig.read();
     const preference = currentEffort(settingsStore.get().defaultEffort, live.reasoningEffort);
+    const model = input.model ?? live.model ?? undefined;
+    const requestedEffort = input.effort ?? (preference === "auto" ? "medium" : toEffortLevel(preference));
+    const { effort: supportedEffort } = resolveSupportedEffort(requestedEffort, model, await getModels());
     const dispatch: DispatchInput = {
       ...input,
-      model: input.model ?? live.model ?? undefined,
-      effort: input.effort ?? (preference === "auto" ? "medium" : toEffortLevel(preference)),
+      model,
+      effort: supportedEffort,
     };
     const worktreeRequested = Boolean(input.worktree);
     const { snapshot, decision } = await quotaGuard.evaluateDispatch(dispatch, countActiveWorktrees());
@@ -640,7 +643,7 @@ async function executeDispatchJob(
     });
     record.turnId = undefined;
 
-    const { verifyResult, autoHealCount, extraLog } = await runVerifyWithAutoHeal({
+    const { verifyResult, autoHealCount, extraLog, healSummary } = await runVerifyWithAutoHeal({
       record,
       verifyCmd: input.verify_cmd,
       autoHeal: input.auto_heal ?? 1,
@@ -678,7 +681,9 @@ async function executeDispatchJob(
       threadId,
       durationSec,
       quotaHeader,
-      summary: turnResult.assistantText || turnResult.errorMessage || "Done.",
+      summary: autoHealCount > 0 && healSummary
+        ? healSummary
+        : turnResult.assistantText || turnResult.errorMessage || "Done.",
       changesLabel: "round0->round1",
       changes: delta,
       verify: verifyResult,
@@ -740,7 +745,7 @@ async function executeWhipRound(
   });
   record.turnId = undefined;
 
-  const { verifyResult, autoHealCount, extraLog } = await runVerifyWithAutoHeal({
+  const { verifyResult, autoHealCount, extraLog, healSummary } = await runVerifyWithAutoHeal({
     record,
     verifyCmd: input.verify_cmd,
     autoHeal: 1,
@@ -773,7 +778,9 @@ async function executeWhipRound(
     threadId: record.threadId,
     durationSec: Math.round((Date.now() - startedAt) / 1000),
     quotaHeader,
-    summary: turnResult.assistantText || turnResult.errorMessage || "Done.",
+    summary: autoHealCount > 0 && healSummary
+      ? healSummary
+      : turnResult.assistantText || turnResult.errorMessage || "Done.",
     changesLabel: `delta round${record.round - 1}->round${record.round}`,
     changes: delta,
     verify: verifyResult,
@@ -801,6 +808,7 @@ async function runVerifyWithAutoHeal(args: {
   verifyResult?: Awaited<ReturnType<typeof runVerifyCommand>>;
   autoHealCount: number;
   extraLog: string;
+  healSummary?: string;
 }> {
   const { record } = args;
   if (!args.verifyCmd || record.cancelRequested) {
@@ -810,8 +818,18 @@ async function runVerifyWithAutoHeal(args: {
   let verifyResult = await runVerifyCommand(args.verifyCmd, args.cwd);
   let autoHealCount = 0;
   let extraLog = "";
+  let healSummary: string | undefined;
 
   if (!verifyResult.passed && args.autoHeal === 1 && record.sandbox !== "read-only" && !record.cancelRequested) {
+    const { failureKind } = verifyResult;
+    if (failureKind === "timeout" || failureKind === "spawn" || failureKind === "buffer") {
+      return {
+        verifyResult,
+        autoHealCount,
+        extraLog: `[auto_heal_skipped] non-code verify failure (${failureKind}); skipping auto-heal.`,
+      };
+    }
+
     const firstHash = verifyResult.errorHash;
     const healPrompt = [
       `Verification command \`${args.verifyCmd}\` failed (exit ${verifyResult.exitCode}).`,
@@ -824,14 +842,15 @@ async function runVerifyWithAutoHeal(args: {
       prompt: healPrompt,
       cwd: args.cwd,
       sandbox: record.sandbox,
-      effort: record.effort,
+      effort: downgradeHealEffort(record.effort),
       timeoutSec: args.timeoutSec,
       onTurnStarted: (turnId) => trackJobTurn(record, turnId),
     });
     record.turnId = undefined;
     autoHealCount = 1;
     extraLog = `[auto_heal_1]\n${healTurn.rawLog}`;
-    if (record.cancelRequested) return { verifyResult, autoHealCount, extraLog };
+    healSummary = healTurn.assistantText || healTurn.errorMessage;
+    if (record.cancelRequested) return { verifyResult, autoHealCount, extraLog, healSummary };
 
     const secondVerify = await runVerifyCommand(args.verifyCmd, args.cwd);
     if (secondVerify.errorHash && secondVerify.errorHash === firstHash) {
@@ -840,7 +859,7 @@ async function runVerifyWithAutoHeal(args: {
     verifyResult = secondVerify;
   }
 
-  return { verifyResult, autoHealCount, extraLog };
+  return { verifyResult, autoHealCount, extraLog, healSummary };
 }
 
 function resolveCardStatus(
@@ -851,20 +870,6 @@ function resolveCardStatus(
   if (cancelRequested) return "cancelled";
   if (verifyPassed !== undefined) return verifyPassed ? "completed" : "failed";
   return turnStatus === "completed" ? "completed" : "failed";
-}
-
-function buildAnchoredPrompt(task: string, anchors?: FileAnchor[], verifyCmd?: string): string {
-  const parts = [task];
-  if (anchors && anchors.length > 0) {
-    const anchorLines = anchors.map(
-      (a) => `- ${a.path}${a.lines ? `#L${a.lines}` : ""}${a.note ? `: ${a.note}` : ""}`
-    );
-    parts.push("Target file anchors (read these directly instead of rescanning the repo):", ...anchorLines);
-  }
-  if (verifyCmd) {
-    parts.push(`Acceptance check: \`${verifyCmd}\` (will be executed automatically after your edits).`);
-  }
-  return parts.join("\n\n");
 }
 
 function shutdown(): void {

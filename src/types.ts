@@ -119,6 +119,7 @@ export interface StatusInput {
 export interface VerifyResult {
   command: string;
   passed: boolean;
+  failureKind?: "exit" | "timeout" | "spawn" | "buffer";
   exitCode: number | null;
   durationMs: number;
   excerpt: string;

@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { CodexModel } from "../src/codex-rpc.js";
+import {
+  buildAnchoredPrompt,
+  downgradeHealEffort,
+  normalizeAnchors,
+  resolveSupportedEffort,
+} from "../src/dispatch-helpers.js";
+import type { FileAnchor } from "../src/types.js";
+
+test("sorts and merges overlapping or adjacent anchors across slash styles", () => {
+  const anchors: FileAnchor[] = [
+    { path: "src/index.ts", lines: "19" },
+    { path: "src\\index.ts", lines: "12-15", note: "check exports" },
+    { path: "src/index.ts", lines: "10-11", note: "entry point" },
+    { path: "src/index.ts", lines: "13-14", note: "check exports" },
+    { path: "src/index.ts", lines: "15-17", note: " " },
+    { path: "src/other.ts", lines: "11-12" },
+  ];
+  assert.deepEqual(normalizeAnchors(anchors), [
+    { path: "src/index.ts", lines: "10-17", note: "entry point; check exports" },
+    { path: "src/index.ts", lines: "19" },
+    { path: "src/other.ts", lines: "11-12" },
+  ]);
+  assert.equal(anchors[2].lines, "10-11");
+});
+
+test("preserves distinct nonnumeric and empty anchors and removes duplicates", () => {
+  const anchors: FileAnchor[] = [
+    { path: "src/test.ts", lines: "", note: "empty range" },
+    { path: "src/test.ts", note: "entire file" },
+    { path: "src/test.ts", lines: "setup" },
+    { path: "src/test.ts", lines: "9-2" },
+  ];
+  assert.deepEqual(normalizeAnchors([...anchors, ...anchors, { path: "src\\test.ts", lines: "setup" }]), anchors);
+  assert.deepEqual(normalizeAnchors(), []);
+});
+
+test("builds prompts with normalized anchors and local verification guidance", () => {
+  const prompt = buildAnchoredPrompt("Update the entry point.", [
+    { path: "src/index.ts", lines: "5" },
+    { path: "src/index.ts", lines: "6-9" },
+  ], "npm.cmd test", "win32");
+  assert.ok(prompt.startsWith("Update the entry point."));
+  assert.match(prompt, /- src\/index\.ts#L5-9/);
+  assert.match(prompt, /`npm\.cmd test`/);
+  assert.match(prompt, /bridge runs this full check locally at zero token cost after edits/);
+  assert.match(prompt, /Avoid re-running the full suite repeatedly\. Run targeted checks as needed/);
+  assert.match(prompt, /ConstrainedLanguage[^\n]*\[Math\]::Min[^\n]*Get-Content[^\n]*Select-Object -Skip\/-First/);
+  assert.equal(buildAnchoredPrompt("Task only", undefined, undefined, "linux"), "Task only");
+  assert.match(buildAnchoredPrompt("Windows task", undefined, undefined, "win32"), /ConstrainedLanguage/);
+});
+
+test("downgrades only high and ultra reasoning efforts for healing", () => {
+  assert.equal(downgradeHealEffort("ultra"), "high");
+  assert.equal(downgradeHealEffort("high"), "medium");
+  assert.equal(downgradeHealEffort("medium"), "medium");
+  assert.equal(downgradeHealEffort("low"), "low");
+});
+
+test("resolves effort against the explicit model or the default, preferring lower ties", () => {
+  const models: CodexModel[] = [
+    { id: "other", displayName: "Other", isDefault: false, supportedEfforts: ["high", "low"] },
+    { id: "default", displayName: "Default", isDefault: true, supportedEfforts: ["medium", "xhigh"] },
+    { id: "empty", displayName: "Empty", isDefault: false, supportedEfforts: [] },
+    { id: "unknown-effort", displayName: "Unknown", isDefault: false, supportedEfforts: ["minimal"] },
+  ];
+  assert.deepEqual(resolveSupportedEffort("ultra", undefined, models), { effort: "ultra" });
+  assert.deepEqual(resolveSupportedEffort("high", undefined, models), { effort: "medium", adjustedFrom: "high" });
+  assert.deepEqual(resolveSupportedEffort("medium", "other", models), { effort: "low", adjustedFrom: "medium" });
+  assert.deepEqual(resolveSupportedEffort("ultra", "other", models), { effort: "high", adjustedFrom: "ultra" });
+  for (const model of ["missing", "empty", "unknown-effort"]) {
+    assert.deepEqual(resolveSupportedEffort("ultra", model, models), { effort: "ultra" });
+  }
+  assert.deepEqual(resolveSupportedEffort("high", undefined, []), { effort: "high" });
+});
