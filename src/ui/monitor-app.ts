@@ -369,6 +369,13 @@ function renderJobs(sessionJobs: MonitorPayload["jobs"]) {
   jobs.append(list);
 }
 
+const EFFORT_SHORT: Record<string, string> = {
+  low: "l",
+  medium: "m",
+  high: "h",
+  ultra: "u",
+};
+
 function renderTelemetry(telemetry: MonitorPayload["telemetry"]) {
   const strings = t();
   setText("run-count", formatNumber(telemetry.rolling24h.runCount));
@@ -393,11 +400,13 @@ function renderTelemetry(telemetry: MonitorPayload["telemetry"]) {
     row.insertCell().textContent = formatDate(run.ts);
     const details = row.insertCell();
     const eventLabel = strings.events[run.event] ?? run.event.replace(/_/g, " ");
-    const statusLabel = strings.jobStatuses[run.status] ?? run.status;
-    details.append(
-      element("div", eventLabel),
-      element("small", `${statusLabel} · ${run.effort}`, "muted")
+    const effortShort = EFFORT_SHORT[run.effort] ?? run.effort;
+    const cell = element("div", undefined, "run-cell");
+    cell.append(
+      element("span", eventLabel, run.status === "failed" ? "run-event run-failed" : "run-event"),
+      element("span", effortShort, "run-effort")
     );
+    details.append(cell);
     row.insertCell().textContent = `${formatNumber(run.durationMs / 1000)}s`;
     row.insertCell().textContent = run.minRemainingPercent === null ? "—" : `${formatNumber(run.minRemainingPercent)}%`;
   }
