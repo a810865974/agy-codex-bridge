@@ -26,6 +26,13 @@ export interface TurnExecutionResult {
   rawLog: string;
 }
 
+export interface CodexModel {
+  id: string;
+  displayName: string;
+  isDefault: boolean;
+  supportedEfforts: string[];
+}
+
 /**
  * Persistent JSON-RPC 2.0 client over `codex app-server --stdio`.
  */
@@ -34,6 +41,7 @@ export class CodexRpcClient {
   private proc: ChildProcessWithoutNullStreams | null = null;
   private nextId = 1;
   private initialized = false;
+  private initialization: Promise<void> | null = null;
   private pending = new Map<number, PendingRequest>();
   private notificationListeners = new Set<(method: string, params: Record<string, unknown>) => void>();
 
@@ -47,34 +55,67 @@ export class CodexRpcClient {
       return;
     }
 
-    this.proc = spawn(this.binaryPath, ["app-server", "--stdio"], {
+    this.initialization ??= this.initialize().finally(() => {
+      this.initialization = null;
+    });
+    await this.initialization;
+  }
+
+  private async initialize(): Promise<void> {
+    const proc = spawn(this.binaryPath, ["app-server", "--stdio"], {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
+    this.proc = proc;
 
-    const rl = readline.createInterface({ input: this.proc.stdout });
+    const rl = readline.createInterface({ input: proc.stdout });
     rl.on("line", (line) => this.handleLine(line));
 
-    this.proc.on("exit", (code) => {
-      this.initialized = false;
+    const fail = (error: Error) => {
+      if (this.proc !== proc) return;
       for (const [id, req] of this.pending.entries()) {
         clearTimeout(req.timer);
-        req.reject(new Error(`Codex app-server exited unexpectedly (code=${code ?? "null"})`));
+        req.reject(error);
         this.pending.delete(id);
       }
-    });
+      this.close();
+    };
+    proc.on("error", fail);
+    proc.stdin.on("error", fail);
+    proc.on("exit", (code) => fail(new Error(`Codex app-server exited unexpectedly (code=${code ?? "null"})`)));
 
-    await this.request("initialize", {
-      clientInfo: { name: "agy-codex-bridge", version: "0.1.0" },
-    });
-    this.notify("initialized", {});
-    this.initialized = true;
+    try {
+      await this.request("initialize", {
+        clientInfo: { name: "agy-codex-bridge", version: "0.1.0" },
+      });
+      this.notify("initialized", {});
+      this.initialized = true;
+    } catch (error) {
+      if (this.proc === proc) this.close();
+      throw error;
+    }
   }
 
   /** Reads account rate limits directly via official RPC (zero model tokens). */
   async readRateLimits(): Promise<RateLimitsPayload> {
     await this.ensureInitialized();
     return (await this.request("account/rateLimits/read", {})) as RateLimitsPayload;
+  }
+
+  async listModels(): Promise<CodexModel[]> {
+    await this.ensureInitialized();
+    const result = (await this.request("model/list", {})) as {
+      data: Array<Omit<CodexModel, "supportedEfforts"> & {
+        hidden?: boolean;
+        supportedReasoningEfforts: Array<{ reasoningEffort: string }>;
+      }>;
+    };
+    return result.data.filter((model) => !model.hidden).map((model) => ({
+      id: model.id,
+      displayName: model.displayName,
+      isDefault: model.isDefault,
+      supportedEfforts: model.supportedReasoningEfforts.map((effort) => effort.reasoningEffort),
+    }));
   }
 
   /** Starts a new Codex thread configured for non-interactive bridge execution. */

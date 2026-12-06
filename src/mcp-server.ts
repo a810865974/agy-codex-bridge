@@ -6,7 +6,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { discoverCodexBinary } from "./binary-discovery.js";
-import { CodexRpcClient } from "./codex-rpc.js";
+import { CodexConfigStore, type CodexEffort } from "./codex-config.js";
+import { CodexRpcClient, type CodexModel } from "./codex-rpc.js";
 import { QuotaGuard, YELLOW_WORKTREE_BLOCK_REASON } from "./quota-guard.js";
 import { SettingsStore } from "./settings.js";
 import { TelemetryStore } from "./telemetry.js";
@@ -42,6 +43,7 @@ function countActiveWorktrees(): number {
 
 const telemetry = new TelemetryStore();
 const settingsStore = new SettingsStore();
+const codexConfig = new CodexConfigStore();
 const binaryPath = discoverCodexBinary();
 const rpcClient = new CodexRpcClient(binaryPath);
 const quotaGuard = new QuotaGuard(rpcClient, telemetry);
@@ -72,8 +74,42 @@ function monitorArtifactUri(filePath: string | undefined): string | null {
   return uri.length <= 4096 ? uri : null;
 }
 
+const MODEL_LIST_TTL_MS = 5 * 60_000;
+const MODEL_LIST_RETRY_MS = 5_000;
+let cachedModels: CodexModel[] = [];
+let modelListExpiresAt = 0;
+let modelListRequest: Promise<CodexModel[]> | null = null;
+
+async function getModels(): Promise<CodexModel[]> {
+  if (Date.now() < modelListExpiresAt) return cachedModels;
+  modelListRequest ??= rpcClient.listModels().then(
+    (models) => {
+      cachedModels = models;
+      modelListExpiresAt = Date.now() + MODEL_LIST_TTL_MS;
+      return cachedModels;
+    },
+    () => {
+      modelListExpiresAt = Date.now() + MODEL_LIST_RETRY_MS;
+      return cachedModels;
+    }
+  ).finally(() => {
+    modelListRequest = null;
+  });
+  return modelListRequest;
+}
+
+function toEffortLevel(effort: CodexEffort | null): EffortLevel {
+  return effort === "xhigh" ? "ultra" : effort ?? "medium";
+}
+
 async function buildMonitorPayload(forceRefresh = false) {
-  const snapshot = await quotaGuard.getSnapshot(forceRefresh);
+  const [snapshot, models] = await Promise.all([quotaGuard.getSnapshot(forceRefresh), getModels()]);
+  const live = codexConfig.read();
+  const effectiveModel = live.model ?? models.find((model) => model.isDefault)?.id ?? null;
+  const effectiveEffort = live.reasoningEffort ?? "medium";
+  const availableModels = live.model !== null && !models.some((model) => model.id === live.model)
+    ? [...models, { id: live.model, displayName: live.model, isDefault: false, supportedEfforts: [] }]
+    : models;
   const quota = {
     ...snapshot,
     planType: snapshot.planType?.slice(0, 128) ?? null,
@@ -108,6 +144,7 @@ async function buildMonitorPayload(forceRefresh = false) {
     quota,
     quotaHeader: quotaGuard.formatHeader(quota),
     settings: settingsStore.get(),
+    codexConfig: { model: effectiveModel, reasoningEffort: effectiveEffort, models: availableModels },
     jobs: sessionJobs,
     telemetry: {
       rolling24h: telemetry.getRollingConsumption(),
@@ -186,13 +223,19 @@ server.registerTool(
     inputSchema: {
       dispatchMode: z.enum(["auto", "all_code", "review_only", "off"]).optional(),
       defaultEffort: z.enum(["auto", "low", "medium", "high"]).optional(),
+      codexModel: z.string().min(1).optional(),
+      codexEffort: z.enum(["low", "medium", "high", "xhigh"]).optional(),
       isolateWorktree: z.boolean().optional(),
       autoDispatch: z.boolean().optional(),
     },
     _meta: { ui: { visibility: ["app"] } },
   },
   async (input) => {
-    settingsStore.update(input);
+    const { codexModel, codexEffort, ...settings } = input;
+    if (codexModel !== undefined || codexEffort !== undefined) {
+      codexConfig.update({ model: codexModel, reasoningEffort: codexEffort });
+    }
+    if (Object.keys(settings).length) settingsStore.update(settings);
     return {
       content: [{ type: "text", text: "Settings saved." }],
       structuredContent: await buildMonitorPayload(false),
@@ -244,8 +287,14 @@ server.tool(
     model: z.string().optional(),
   },
   async (input) => {
+    const live = codexConfig.read();
+    const dispatch: DispatchInput = {
+      ...input,
+      model: input.model ?? live.model ?? undefined,
+      effort: input.effort ?? toEffortLevel(live.reasoningEffort),
+    };
     const worktreeRequested = Boolean(input.worktree);
-    const { snapshot, decision } = await quotaGuard.evaluateDispatch(input, countActiveWorktrees());
+    const { snapshot, decision } = await quotaGuard.evaluateDispatch(dispatch, countActiveWorktrees());
     // Keep the YELLOW recheck and job registration in the same synchronous turn.
     const parallelWorktreeBlocked =
       decision.level === "YELLOW" && worktreeRequested && countActiveWorktrees() >= 1;
@@ -255,7 +304,7 @@ server.tool(
       telemetry.record({
         ts: Date.now(),
         event: "circuit_open",
-        effort: input.effort ?? "medium",
+        effort: dispatch.effort ?? "medium",
         sandbox: input.sandbox ?? "workspace-write",
         durationMs: 0,
         status: "circuit_open",
@@ -299,7 +348,7 @@ server.tool(
     };
     jobs.set(jobId, record);
 
-    const execPromise = executeDispatchJob(record, input, baseCwd, quotaHeader, snapshot.windows[0]?.remainingPercent ?? null);
+    const execPromise = executeDispatchJob(record, dispatch, baseCwd, quotaHeader, snapshot.windows[0]?.remainingPercent ?? null);
     record.promise = execPromise;
 
     if (input.async) {
@@ -460,11 +509,12 @@ server.tool(
     const snapshot = await quotaGuard.getSnapshot(Boolean(input.refresh));
     const header = quotaGuard.formatHeader(snapshot);
     const s = settingsStore.get();
+    const live = codexConfig.read();
     return {
       content: [
         {
           type: "text",
-          text: `${header}\nplan=${snapshot.planType ?? "unknown"} | reset_credits=${snapshot.resetCreditsAvailable} | policy=${s.dispatchMode} | effort=${s.defaultEffort} | worktree=${s.isolateWorktree ? "ON" : "OFF"}`,
+          text: `${header}\nplan=${snapshot.planType ?? "unknown"} | reset_credits=${snapshot.resetCreditsAvailable} | policy=${s.dispatchMode} | model=${live.model ?? "default"} | effort=${live.reasoningEffort ?? s.defaultEffort} | worktree=${s.isolateWorktree ? "ON" : "OFF"}`,
         },
       ],
     };

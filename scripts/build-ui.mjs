@@ -64,13 +64,24 @@ const html = `<!doctype html>
               <ul id="dispatch-mode-menu" class="select-menu" role="listbox" aria-labelledby="dispatch-mode-label" hidden></ul>
             </div>
           </div>
-          <div class="dispatch-field">
-            <label id="default-effort-label" for="default-effort-select">Codex 推理强度</label>
-            <div class="custom-select" data-select="default-effort">
-              <button id="default-effort-select" type="button" class="select-trigger" aria-haspopup="listbox" aria-expanded="false">
-                <span class="select-value">自动</span>
-              </button>
-              <ul id="default-effort-menu" class="select-menu" role="listbox" aria-labelledby="default-effort-label" hidden></ul>
+          <div class="dispatch-split">
+            <div class="dispatch-field">
+              <label id="codex-model-label" for="codex-model-trigger">Codex 模型</label>
+              <div class="custom-select" data-select="codex-model">
+                <button id="codex-model-trigger" type="button" class="select-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="codex-model-menu" disabled>
+                  <span class="select-value">默认</span>
+                </button>
+                <ul id="codex-model-menu" class="select-menu" role="listbox" aria-labelledby="codex-model-label" hidden></ul>
+              </div>
+            </div>
+            <div class="dispatch-field">
+              <label id="default-effort-label" for="default-effort-trigger">推理强度</label>
+              <div class="custom-select" data-select="default-effort">
+                <button id="default-effort-trigger" type="button" class="select-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="default-effort-menu">
+                  <span class="select-value">中</span>
+                </button>
+                <ul id="default-effort-menu" class="select-menu" role="listbox" aria-labelledby="default-effort-label" hidden></ul>
+              </div>
             </div>
           </div>
           <label id="worktree-setting-row" class="worktree-setting" for="isolate-worktree-toggle">

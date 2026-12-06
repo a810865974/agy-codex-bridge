@@ -1,7 +1,10 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
 import { z } from "zod/v4";
+import type { CodexEffort } from "../codex-config.js";
 import type { MonitorPayload } from "../mcp-server.js";
-import type { BridgeSettings, DefaultEffortSetting, DispatchMode } from "../settings.js";
+import type { BridgeSettings, DispatchMode } from "../settings.js";
+
+type SettingsPatch = Partial<BridgeSettings> & { codexModel?: string; codexEffort?: CodexEffort };
 
 type Locale = "zh" | "en";
 type StatusKey =
@@ -33,8 +36,10 @@ const MESSAGES = {
       review_only: { label: "仅只读审查", hint: "Antigravity 修改代码，Codex 只读审查非简单改动。" },
       off: { label: "关闭自动（仅手动）", hint: "Antigravity 直接处理，仅在你明确要求时派发。" },
     },
-    defaultEffortLabel: "Codex 推理强度",
-    effortOptions: { auto: "自动", low: "低 (省额度)", medium: "中", high: "高" },
+    codexModelLabel: "Codex 模型",
+    defaultModel: "默认",
+    defaultEffortLabel: "推理强度",
+    effortOptions: { low: "低", medium: "中", high: "高", xhigh: "极高" },
     isolateWorktreeLabel: "Worktree 隔离",
     isolateWorktreeHint: "写任务在独立 Git worktree 中执行",
     isolateWorktreeOn: "已开启",
@@ -117,8 +122,10 @@ const MESSAGES = {
       review_only: { label: "Review only (read-only)", hint: "Antigravity edits. Codex reviews non-trivial changes in read-only mode." },
       off: { label: "Off (manual only)", hint: "Antigravity handles edits. Codex runs when you ask." },
     },
-    defaultEffortLabel: "Codex reasoning effort",
-    effortOptions: { auto: "Auto", low: "Low (save quota)", medium: "Medium", high: "High" },
+    codexModelLabel: "Codex model",
+    defaultModel: "Default",
+    defaultEffortLabel: "Reasoning",
+    effortOptions: { low: "Low", medium: "Medium", high: "High", xhigh: "Extra High" },
     isolateWorktreeLabel: "Worktree isolation",
     isolateWorktreeHint: "Run write tasks in an isolated Git worktree",
     isolateWorktreeOn: "ON",
@@ -191,7 +198,9 @@ const langToggle = document.querySelector<HTMLButtonElement>("#lang-toggle")!;
 const dispatchModeLabel = document.getElementById("dispatch-mode-label")!;
 const dispatchModeTrigger = document.querySelector<HTMLButtonElement>("#dispatch-mode-select")!;
 const dispatchModeMenu = document.querySelector<HTMLUListElement>("#dispatch-mode-menu")!;
-const defaultEffortTrigger = document.querySelector<HTMLButtonElement>("#default-effort-select")!;
+const codexModelTrigger = document.querySelector<HTMLButtonElement>("#codex-model-trigger")!;
+const codexModelMenu = document.querySelector<HTMLUListElement>("#codex-model-menu")!;
+const defaultEffortTrigger = document.querySelector<HTMLButtonElement>("#default-effort-trigger")!;
 const defaultEffortMenu = document.querySelector<HTMLUListElement>("#default-effort-menu")!;
 const worktreeSettingRow = document.getElementById("worktree-setting-row")!;
 const isolateWorktreeToggle = document.querySelector<HTMLInputElement>("#isolate-worktree-toggle")!;
@@ -282,18 +291,16 @@ function createCustomSelect(
   trigger: HTMLButtonElement,
   menu: HTMLUListElement,
   initialValue: string,
-  onChange: (value: string) => void
+  onChange: (value: string) => void,
+  placeholder = () => ""
 ): CustomSelectController {
   const valueEl = trigger.querySelector<HTMLSpanElement>(".select-value")!;
   let currentValue = initialValue;
   let items: SelectOptionItem[] = [];
 
   const syncSelection = () => {
-    const selected = items.find((item) => item.value === currentValue) ?? items[0];
-    if (selected) {
-      currentValue = selected.value;
-      valueEl.textContent = selected.label;
-    }
+    const selected = items.find((item) => item.value === currentValue);
+    valueEl.textContent = selected?.label ?? placeholder();
     for (const option of menu.querySelectorAll<HTMLLIElement>(".select-option")) {
       option.setAttribute("aria-selected", String(option.dataset.value === currentValue));
     }
@@ -413,8 +420,12 @@ const dispatchModeSelect = createCustomSelect(dispatchModeTrigger, dispatchModeM
   void saveSettings({ dispatchMode: value as DispatchMode });
 });
 
-const defaultEffortSelect = createCustomSelect(defaultEffortTrigger, defaultEffortMenu, "auto", (value) => {
-  void saveSettings({ defaultEffort: value as DefaultEffortSetting });
+const codexModelSelect = createCustomSelect(codexModelTrigger, codexModelMenu, "", (value) => {
+  void saveSettings({ codexModel: value });
+}, () => t().defaultModel);
+
+const defaultEffortSelect = createCustomSelect(defaultEffortTrigger, defaultEffortMenu, "medium", (value) => {
+  void saveSettings({ codexEffort: value as CodexEffort });
 });
 
 bindTooltip(dispatchModeLabel, () => t().dispatchModes[dispatchModeSelect.value as DispatchMode].hint);
@@ -648,9 +659,17 @@ function renderSettingsDetails() {
   setText("isolate-worktree-state", isolateWorktreeToggle.checked ? strings.isolateWorktreeOn : strings.isolateWorktreeOff);
 }
 
-function renderSettings(settings?: BridgeSettings) {
+function renderSettings(payload: MonitorPayload | null) {
+  const settings = payload?.settings;
+  const config = payload?.codexConfig;
   dispatchModeSelect.setValue(settings?.dispatchMode ?? (settings?.autoDispatch === false ? "off" : "auto"));
-  defaultEffortSelect.setValue(settings?.defaultEffort ?? "auto");
+  codexModelSelect.setOptions((config?.models ?? []).map(({ id, displayName }) => ({
+    value: id,
+    label: displayName || id,
+  })));
+  codexModelSelect.setValue(config?.model ?? "");
+  codexModelSelect.setDisabled(busy || !config?.models.length);
+  defaultEffortSelect.setValue(config?.reasoningEffort ?? "medium");
   isolateWorktreeToggle.checked = settings?.isolateWorktree ?? false;
   renderSettingsDetails();
 }
@@ -689,8 +708,7 @@ async function runSilentRefresh() {
     !connected ||
     document.hidden ||
     busy ||
-    dispatchModeSelect.isOpen() ||
-    defaultEffortSelect.isOpen()
+    customSelects.some((select) => select.isOpen())
   ) {
     scheduleAutoRefresh();
     return;
@@ -700,7 +718,13 @@ async function runSilentRefresh() {
   const previousPayload = lastPayload;
   try {
     const result = await app.callServerTool({ name: "codex_monitor_refresh", arguments: { refresh: false } });
-    if (!busy && lastPayload === previousPayload && !result.isError && result.structuredContent) {
+    if (
+      !busy &&
+      !customSelects.some((select) => select.isOpen()) &&
+      lastPayload === previousPayload &&
+      !result.isError &&
+      result.structuredContent
+    ) {
       render(result.structuredContent as MonitorPayload);
     }
   } catch {
@@ -713,7 +737,7 @@ async function runSilentRefresh() {
 
 function render(payload: MonitorPayload) {
   lastPayload = payload;
-  renderSettings(payload.settings);
+  renderSettings(payload);
   renderDashboard(payload);
   scheduleAutoRefresh();
 }
@@ -728,6 +752,7 @@ function applyLocale() {
   refresh.textContent = strings.refresh;
   setText("quota-title", strings.quotaTitle);
   setText("dispatch-mode-label", strings.dispatchModeLabel);
+  setText("codex-model-label", strings.codexModelLabel);
   setText("default-effort-label", strings.defaultEffortLabel);
   setText("isolate-worktree-label", strings.isolateWorktreeLabel);
   dispatchModeSelect.setOptions(
@@ -738,11 +763,12 @@ function applyLocale() {
     }))
   );
   defaultEffortSelect.setOptions(
-    (Object.keys(strings.effortOptions) as DefaultEffortSetting[]).map((value) => ({
+    Object.entries(strings.effortOptions).map(([value, label]) => ({
       value,
-      label: strings.effortOptions[value],
+      label,
     }))
   );
+  codexModelSelect.setValue(codexModelSelect.value);
   renderSettingsDetails();
   setText("plan-label", strings.planLabel);
   setText("credits-label", strings.creditsLabel);
@@ -760,6 +786,7 @@ function setBusy(value: boolean) {
   busy = value;
   refresh.disabled = value;
   dispatchModeSelect.setDisabled(value);
+  codexModelSelect.setDisabled(value || !lastPayload?.codexConfig.models.length);
   defaultEffortSelect.setDisabled(value);
   isolateWorktreeToggle.disabled = value;
   for (const button of jobs.querySelectorAll<HTMLButtonElement>("[data-cancel-job]")) {
@@ -795,10 +822,10 @@ async function updateMonitor(name: string, args: Record<string, unknown>, progre
   }
 }
 
-async function saveSettings(patch: Partial<BridgeSettings>) {
+async function saveSettings(patch: SettingsPatch) {
   renderSettingsDetails();
   await updateMonitor("codex_monitor_set_settings", patch, "savingSettings");
-  renderSettings(lastPayload?.settings);
+  renderSettings(lastPayload);
 }
 
 function applyContext(context: ReturnType<App["getHostContext"]>) {

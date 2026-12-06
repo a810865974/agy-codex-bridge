@@ -205,7 +205,13 @@ progress[data-level="low"]::-moz-progress-bar { background: var(--color-text-dan
   background: var(--color-background-secondary, var(--surface-subtle));
 }
 
-.dispatch-field { display: grid; min-width: 0; gap: 5px; }
+.dispatch-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.dispatch-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
 .dispatch-field label, #isolate-worktree-label { font-size: 12.5px; font-weight: 650; }
 #dispatch-mode-label, #isolate-worktree-label { cursor: help; }
 
@@ -307,6 +313,12 @@ button { font-weight: 600; }
 .select-menu.open-up {
   top: auto;
   bottom: calc(100% + 4px);
+}
+
+#codex-model-menu {
+  max-height: min(16rem, 45vh);
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
 
 .select-option {
