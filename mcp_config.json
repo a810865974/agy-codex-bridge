@@ -4,7 +4,13 @@
       "command": "node",
       "args": [
         "${PLUGIN_ROOT}/dist/mcp-server.mjs"
-      ]
+      ],
+      "tools": {
+        "codex_dispatch": { "eager": true },
+        "codex_whip": { "eager": true },
+        "codex_status": { "eager": true },
+        "codex_quota": { "eager": true }
+      }
     }
   }
 }

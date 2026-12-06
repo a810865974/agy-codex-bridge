@@ -8,6 +8,7 @@ import { z } from "zod";
 import { discoverCodexBinary } from "./binary-discovery.js";
 import { CodexRpcClient } from "./codex-rpc.js";
 import { QuotaGuard, YELLOW_WORKTREE_BLOCK_REASON } from "./quota-guard.js";
+import { SettingsStore } from "./settings.js";
 import { TelemetryStore } from "./telemetry.js";
 import type {
   DispatchInput,
@@ -40,6 +41,7 @@ function countActiveWorktrees(): number {
 }
 
 const telemetry = new TelemetryStore();
+const settingsStore = new SettingsStore();
 const binaryPath = discoverCodexBinary();
 const rpcClient = new CodexRpcClient(binaryPath);
 const quotaGuard = new QuotaGuard(rpcClient, telemetry);
@@ -105,6 +107,7 @@ async function buildMonitorPayload(forceRefresh = false) {
   return {
     quota,
     quotaHeader: quotaGuard.formatHeader(quota),
+    settings: settingsStore.get(),
     jobs: sessionJobs,
     telemetry: {
       rolling24h: telemetry.getRollingConsumption(),
@@ -174,6 +177,22 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } },
   },
   async (input) => ({ content: [], structuredContent: await buildMonitorPayload(Boolean(input.refresh)) })
+);
+
+server.registerTool(
+  "codex_monitor_set_settings",
+  {
+    description: "Save Codex Monitor settings and return the updated snapshot.",
+    inputSchema: { autoDispatch: z.boolean() },
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  async (input) => {
+    settingsStore.update(input);
+    return {
+      content: [{ type: "text", text: "Settings saved." }],
+      structuredContent: await buildMonitorPayload(false),
+    };
+  }
 );
 
 server.registerTool(
@@ -428,18 +447,19 @@ server.tool(
 
 server.tool(
   "codex_quota",
-  "Read local Codex rate limits and circuit breaker state with zero model tokens.",
+  "Read local Codex rate limits, circuit breaker state, and auto-dispatch setting with zero model tokens.",
   {
     refresh: z.boolean().optional(),
   },
   async (input) => {
     const snapshot = await quotaGuard.getSnapshot(Boolean(input.refresh));
     const header = quotaGuard.formatHeader(snapshot);
+    const autoDispatch = settingsStore.get().autoDispatch ? "ON" : "OFF";
     return {
       content: [
         {
           type: "text",
-          text: `${header}\nplan=${snapshot.planType ?? "unknown"} | reset_credits=${snapshot.resetCreditsAvailable}`,
+          text: `${header}\nplan=${snapshot.planType ?? "unknown"} | reset_credits=${snapshot.resetCreditsAvailable} | auto_dispatch=${autoDispatch}`,
         },
       ],
     };

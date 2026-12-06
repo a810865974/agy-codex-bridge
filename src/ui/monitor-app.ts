@@ -8,6 +8,7 @@ type StatusKey =
   | "loading"
   | "refreshing"
   | "cancelling"
+  | "savingSettings"
   | "connectError"
   | "loadError"
   | "updateError"
@@ -23,6 +24,10 @@ const MESSAGES = {
     langToggleAria: "Switch to English",
     refresh: "刷新",
     quotaTitle: "额度熔断器",
+    autoDispatchLabel: "自动派发 Codex（按复杂度）",
+    autoDispatchOn: "已开启",
+    autoDispatchOff: "已关闭",
+    autoDispatchHint: "中/复杂代码任务自动派给 Codex；简单小改由 Antigravity 直接完成",
     planLabel: "套餐类型",
     creditsLabel: "重置券",
     jobsTitle: "活动与近期任务",
@@ -35,6 +40,7 @@ const MESSAGES = {
     loading: "正在加载监控面板…",
     refreshing: "正在刷新…",
     cancelling: "正在取消任务…",
+    savingSettings: "正在保存设置…",
     connectError: "无法连接到 MCP Apps 宿主。",
     loadError: "无法加载监控面板，请点击“刷新”重试。",
     updateError: "无法更新监控面板。",
@@ -93,6 +99,10 @@ const MESSAGES = {
     langToggleAria: "切换到中文",
     refresh: "Refresh",
     quotaTitle: "Quota Guard",
+    autoDispatchLabel: "Auto-dispatch Codex by complexity",
+    autoDispatchOn: "On",
+    autoDispatchOff: "Off",
+    autoDispatchHint: "Codex handles medium and complex coding tasks. Antigravity handles small edits directly.",
     planLabel: "Plan",
     creditsLabel: "Reset credits",
     jobsTitle: "Active & recent jobs",
@@ -105,6 +115,7 @@ const MESSAGES = {
     loading: "Loading monitor…",
     refreshing: "Refreshing…",
     cancelling: "Cancelling job…",
+    savingSettings: "Saving settings…",
     connectError: "Could not connect to the MCP Apps host.",
     loadError: "Could not load the monitor. Try Refresh.",
     updateError: "Could not update the monitor.",
@@ -157,6 +168,7 @@ const MESSAGES = {
 const app = new App({ name: "Codex Monitor", version: "1.0.0" });
 const refresh = document.querySelector<HTMLButtonElement>("#refresh")!;
 const langToggle = document.querySelector<HTMLButtonElement>("#lang-toggle")!;
+const autoDispatchToggle = document.querySelector<HTMLInputElement>("#auto-dispatch-toggle")!;
 const dashboard = document.getElementById("dashboard")!;
 const message = document.getElementById("message")!;
 const jobs = document.getElementById("jobs")!;
@@ -354,9 +366,15 @@ function renderTelemetry(telemetry: MonitorPayload["telemetry"]) {
   recentRuns.append(table);
 }
 
+function renderSettings(autoDispatch: boolean) {
+  autoDispatchToggle.checked = autoDispatch;
+  setText("auto-dispatch-state", autoDispatch ? t().autoDispatchOn : t().autoDispatchOff);
+}
+
 function render(payload: MonitorPayload) {
   lastPayload = payload;
   renderQuota(payload.quota);
+  renderSettings(payload.settings?.autoDispatch ?? true);
   renderJobs(payload.jobs);
   renderTelemetry(payload.telemetry);
   dashboard.hidden = false;
@@ -371,6 +389,8 @@ function applyLocale() {
   langToggle.setAttribute("aria-label", strings.langToggleAria);
   refresh.textContent = strings.refresh;
   setText("quota-title", strings.quotaTitle);
+  setText("auto-dispatch-label", strings.autoDispatchLabel);
+  setText("auto-dispatch-hint", strings.autoDispatchHint);
   setText("plan-label", strings.planLabel);
   setText("credits-label", strings.creditsLabel);
   setText("jobs-title", strings.jobsTitle);
@@ -389,6 +409,7 @@ function applyLocale() {
 function setBusy(value: boolean) {
   busy = value;
   refresh.disabled = value;
+  autoDispatchToggle.disabled = value;
   for (const button of jobs.querySelectorAll<HTMLButtonElement>("[data-cancel-job]")) {
     button.disabled = value;
   }
@@ -439,6 +460,12 @@ app.ontoolresult = (result) => {
 };
 app.onhostcontextchanged = (context) => applyContext(context);
 refresh.onclick = () => void updateMonitor("codex_monitor_refresh", { refresh: true }, "refreshing");
+autoDispatchToggle.onchange = async () => {
+  const autoDispatch = autoDispatchToggle.checked;
+  renderSettings(autoDispatch);
+  await updateMonitor("codex_monitor_set_settings", { autoDispatch }, "savingSettings");
+  renderSettings(lastPayload?.settings?.autoDispatch ?? true);
+};
 langToggle.onclick = () => {
   currentLang = currentLang === "zh" ? "en" : "zh";
   applyLocale();

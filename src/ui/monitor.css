@@ -131,6 +131,32 @@ dd { font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .window label { font-size: 13px; font-weight: 600; }
 .pacing { margin-top: 10px; font-size: 13px; }
 
+.auto-dispatch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--color-background-secondary, var(--canvas));
+  cursor: pointer;
+}
+
+.auto-dispatch-copy { display: grid; flex: 1 1 10rem; min-width: 0; gap: 2px; }
+#auto-dispatch-label { font-weight: 600; }
+.auto-dispatch-control { display: flex; align-items: center; gap: 6px; }
+
+#auto-dispatch-toggle {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--color-text-info, var(--accent));
+  cursor: inherit;
+}
+
+.auto-dispatch:has(:disabled) { cursor: default; }
+
 progress {
   appearance: none;
   width: 100%;

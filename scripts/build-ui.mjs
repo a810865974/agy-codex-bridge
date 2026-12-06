@@ -48,6 +48,16 @@ const html = `<!doctype html>
         </dl>
         <div id="windows" class="windows"></div>
         <p id="pacing" class="pacing" hidden></p>
+        <label class="auto-dispatch" for="auto-dispatch-toggle">
+          <span class="auto-dispatch-copy">
+            <span id="auto-dispatch-label">自动派发 Codex（按复杂度）</span>
+            <span id="auto-dispatch-hint" class="muted">中/复杂代码任务自动派给 Codex；简单小改由 Antigravity 直接完成</span>
+          </span>
+          <span class="auto-dispatch-control">
+            <input id="auto-dispatch-toggle" type="checkbox" role="switch" aria-labelledby="auto-dispatch-label" aria-describedby="auto-dispatch-hint" checked>
+            <span id="auto-dispatch-state" class="muted" aria-hidden="true">已开启</span>
+          </span>
+        </label>
       </section>
       <section class="panel" aria-labelledby="jobs-title">
         <h2 id="jobs-title">活动与近期任务</h2>
