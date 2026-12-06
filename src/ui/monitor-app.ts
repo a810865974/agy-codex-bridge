@@ -44,6 +44,7 @@ const MESSAGES = {
     jobsTitle: "活动与近期任务",
     recentRunsTitle: "24 小时运行记录",
     formatQuotaDrop: (pct: string) => `消耗 ${pct}%`,
+    formatRecentRunsCount: (count: string) => `次数 ${count}`,
     recentRunsAria: "24 小时 Codex 运行记录",
     connecting: "正在连接 Codex 监控面板…",
     loading: "正在加载监控面板…",
@@ -127,6 +128,7 @@ const MESSAGES = {
     jobsTitle: "Active & recent jobs",
     recentRunsTitle: "24h runs",
     formatQuotaDrop: (pct: string) => `Drop ${pct}%`,
+    formatRecentRunsCount: (count: string) => `Runs ${count}`,
     recentRunsAria: "24h Codex runs",
     connecting: "Connecting to Codex Monitor…",
     loading: "Loading monitor…",
@@ -186,11 +188,14 @@ const MESSAGES = {
 const app = new App({ name: "Codex Monitor", version: "1.0.0" });
 const refresh = document.querySelector<HTMLButtonElement>("#refresh")!;
 const langToggle = document.querySelector<HTMLButtonElement>("#lang-toggle")!;
-const dispatchModeField = document.getElementById("dispatch-mode-field")!;
-const dispatchModeSelect = document.querySelector<HTMLSelectElement>("#dispatch-mode-select")!;
-const defaultEffortSelect = document.querySelector<HTMLSelectElement>("#default-effort-select")!;
+const dispatchModeLabel = document.getElementById("dispatch-mode-label")!;
+const dispatchModeTrigger = document.querySelector<HTMLButtonElement>("#dispatch-mode-select")!;
+const dispatchModeMenu = document.querySelector<HTMLUListElement>("#dispatch-mode-menu")!;
+const defaultEffortTrigger = document.querySelector<HTMLButtonElement>("#default-effort-select")!;
+const defaultEffortMenu = document.querySelector<HTMLUListElement>("#default-effort-menu")!;
 const worktreeSettingRow = document.getElementById("worktree-setting-row")!;
 const isolateWorktreeToggle = document.querySelector<HTMLInputElement>("#isolate-worktree-toggle")!;
+const tooltip = document.getElementById("ui-tooltip")!;
 const dashboard = document.getElementById("dashboard")!;
 const message = document.getElementById("message")!;
 const jobs = document.getElementById("jobs")!;
@@ -207,6 +212,229 @@ let currentLang: Locale = "zh";
 let busy = false;
 let lastPayload: MonitorPayload | null = null;
 let lastStatusKey: StatusKey | null = "connecting";
+let tooltipAnchor: HTMLElement | null = null;
+
+interface SelectOptionItem {
+  value: string;
+  label: string;
+  hint?: string;
+}
+
+interface CustomSelectController {
+  readonly value: string;
+  setOptions(items: SelectOptionItem[]): void;
+  setValue(value: string): void;
+  setDisabled(disabled: boolean): void;
+  close(): void;
+  isOpen(): boolean;
+}
+
+const customSelects: CustomSelectController[] = [];
+
+function positionTooltip(anchor: HTMLElement) {
+  const rect = anchor.getBoundingClientRect();
+  const tipRect = tooltip.getBoundingClientRect();
+  const margin = 8;
+  const gap = 6;
+  const left = Math.min(
+    Math.max(margin, rect.left),
+    Math.max(margin, window.innerWidth - tipRect.width - margin)
+  );
+  const fitsBelow = rect.bottom + gap + tipRect.height <= window.innerHeight - margin;
+  const top = fitsBelow
+    ? rect.bottom + gap
+    : Math.max(margin, rect.top - gap - tipRect.height);
+  tooltip.style.left = `${left}px`;
+  tooltip.style.top = `${top}px`;
+}
+
+function showTooltip(anchor: HTMLElement, text?: string) {
+  if (!text) {
+    hideTooltip(anchor);
+    return;
+  }
+  tooltipAnchor = anchor;
+  tooltip.textContent = text;
+  tooltip.hidden = false;
+  positionTooltip(anchor);
+}
+
+function hideTooltip(anchor?: HTMLElement) {
+  if (anchor && tooltipAnchor !== anchor) return;
+  tooltipAnchor = null;
+  tooltip.hidden = true;
+}
+
+function bindTooltip(target: HTMLElement, getText: () => string | undefined) {
+  target.addEventListener("pointerenter", () => showTooltip(target, getText()));
+  target.addEventListener("pointerleave", () => hideTooltip(target));
+  target.addEventListener("focus", () => showTooltip(target, getText()));
+  target.addEventListener("blur", () => hideTooltip(target));
+}
+
+function closeAllSelects(except?: CustomSelectController) {
+  for (const select of customSelects) {
+    if (select !== except) select.close();
+  }
+}
+
+function createCustomSelect(
+  trigger: HTMLButtonElement,
+  menu: HTMLUListElement,
+  initialValue: string,
+  onChange: (value: string) => void
+): CustomSelectController {
+  const valueEl = trigger.querySelector<HTMLSpanElement>(".select-value")!;
+  let currentValue = initialValue;
+  let items: SelectOptionItem[] = [];
+
+  const syncSelection = () => {
+    const selected = items.find((item) => item.value === currentValue) ?? items[0];
+    if (selected) {
+      currentValue = selected.value;
+      valueEl.textContent = selected.label;
+    }
+    for (const option of menu.querySelectorAll<HTMLLIElement>(".select-option")) {
+      option.setAttribute("aria-selected", String(option.dataset.value === currentValue));
+    }
+  };
+
+  const close = () => {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    menu.classList.remove("open-up");
+    trigger.setAttribute("aria-expanded", "false");
+    hideTooltip();
+  };
+
+  const open = () => {
+    if (trigger.disabled) return;
+    closeAllSelects(controller);
+    hideTooltip();
+    menu.hidden = false;
+    menu.classList.remove("open-up");
+    const triggerRect = trigger.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    if (triggerRect.bottom + 4 + menuRect.height > window.innerHeight - 8 && triggerRect.top - 4 - menuRect.height >= 8) {
+      menu.classList.add("open-up");
+    }
+    trigger.setAttribute("aria-expanded", "true");
+  };
+
+  const selectOption = (value: string) => {
+    const changed = value !== currentValue;
+    currentValue = value;
+    syncSelection();
+    close();
+    trigger.focus();
+    if (changed) onChange(value);
+  };
+
+  const getOptionNodes = () => Array.from(menu.querySelectorAll<HTMLLIElement>(".select-option"));
+
+  trigger.addEventListener("click", () => {
+    if (menu.hidden) open();
+    else close();
+  });
+
+  trigger.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (menu.hidden) open();
+      const options = getOptionNodes();
+      const currentIndex = options.findIndex((opt) => opt.dataset.value === currentValue);
+      const target = options[currentIndex >= 0 ? currentIndex : 0];
+      target?.focus();
+    } else if (event.key === "Escape") {
+      close();
+    }
+  });
+
+  menu.addEventListener("keydown", (event) => {
+    const options = getOptionNodes();
+    const activeIndex = options.indexOf(document.activeElement as HTMLLIElement);
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      options[(activeIndex + 1) % options.length]?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      options[(activeIndex - 1 + options.length) % options.length]?.focus();
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      const active = options[activeIndex];
+      if (active?.dataset.value) selectOption(active.dataset.value);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+      trigger.focus();
+    }
+  });
+
+  const controller: CustomSelectController = {
+    get value() {
+      return currentValue;
+    },
+    setOptions(nextItems: SelectOptionItem[]) {
+      items = nextItems;
+      menu.replaceChildren();
+      for (const item of items) {
+        const option = element("li", item.label, "select-option");
+        option.setAttribute("role", "option");
+        option.tabIndex = -1;
+        option.dataset.value = item.value;
+        option.addEventListener("click", () => selectOption(item.value));
+        option.addEventListener("pointerenter", () => showTooltip(option, item.hint));
+        option.addEventListener("pointerleave", () => hideTooltip(option));
+        option.addEventListener("focus", () => showTooltip(option, item.hint));
+        option.addEventListener("blur", () => hideTooltip(option));
+        menu.append(option);
+      }
+      syncSelection();
+    },
+    setValue(value: string) {
+      currentValue = value;
+      syncSelection();
+    },
+    setDisabled(disabled: boolean) {
+      trigger.disabled = disabled;
+      if (disabled) close();
+    },
+    close,
+    isOpen() {
+      return !menu.hidden;
+    },
+  };
+
+  customSelects.push(controller);
+  return controller;
+}
+
+const dispatchModeSelect = createCustomSelect(dispatchModeTrigger, dispatchModeMenu, "auto", (value) => {
+  void saveSettings({ dispatchMode: value as DispatchMode });
+});
+
+const defaultEffortSelect = createCustomSelect(defaultEffortTrigger, defaultEffortMenu, "auto", (value) => {
+  void saveSettings({ defaultEffort: value as DefaultEffortSetting });
+});
+
+bindTooltip(dispatchModeLabel, () => t().dispatchModes[dispatchModeSelect.value as DispatchMode].hint);
+bindTooltip(dispatchModeTrigger, () =>
+  dispatchModeSelect.isOpen() ? undefined : t().dispatchModes[dispatchModeSelect.value as DispatchMode].hint
+);
+bindTooltip(worktreeSettingRow, () => t().isolateWorktreeHint);
+
+document.addEventListener("pointerdown", (event) => {
+  const target = event.target as HTMLElement | null;
+  if (!target?.closest(".custom-select")) {
+    closeAllSelects();
+    hideTooltip();
+  }
+});
+window.addEventListener("resize", () => {
+  closeAllSelects();
+  hideTooltip();
+});
+window.addEventListener("scroll", () => hideTooltip(), true);
 
 function t() {
   return MESSAGES[currentLang];
@@ -377,7 +605,11 @@ const EFFORT_SHORT: Record<string, string> = {
 function renderTelemetry(telemetry: MonitorPayload["telemetry"]) {
   const strings = t();
   setText("telemetry-drop", strings.formatQuotaDrop(formatNumber(telemetry.rolling24h.percentDrop)));
-  setCountPill("recent-runs-count", telemetry.recentRuns.length);
+  const recentRunsCountPill = document.getElementById("recent-runs-count")!;
+  recentRunsCountPill.hidden = telemetry.recentRuns.length === 0;
+  recentRunsCountPill.textContent = telemetry.recentRuns.length > 0
+    ? strings.formatRecentRunsCount(formatNumber(telemetry.recentRuns.length))
+    : "";
   recentRuns.replaceChildren();
   if (telemetry.recentRuns.length === 0) {
     recentRuns.append(element("p", strings.noRuns, "muted"));
@@ -412,17 +644,12 @@ function renderTelemetry(telemetry: MonitorPayload["telemetry"]) {
 
 function renderSettingsDetails() {
   const strings = t();
-  const mode = dispatchModeSelect.value as DispatchMode;
-  const modeHint = strings.dispatchModes[mode].hint;
-  dispatchModeField.title = modeHint;
-  dispatchModeSelect.title = modeHint;
-  worktreeSettingRow.title = strings.isolateWorktreeHint;
   setText("isolate-worktree-state", isolateWorktreeToggle.checked ? strings.isolateWorktreeOn : strings.isolateWorktreeOff);
 }
 
 function renderSettings(settings?: BridgeSettings) {
-  dispatchModeSelect.value = settings?.dispatchMode ?? (settings?.autoDispatch === false ? "off" : "auto");
-  defaultEffortSelect.value = settings?.defaultEffort ?? "auto";
+  dispatchModeSelect.setValue(settings?.dispatchMode ?? (settings?.autoDispatch === false ? "off" : "auto"));
+  defaultEffortSelect.setValue(settings?.defaultEffort ?? "auto");
   isolateWorktreeToggle.checked = settings?.isolateWorktree ?? false;
   renderSettingsDetails();
 }
@@ -434,10 +661,58 @@ function renderDashboard(payload: MonitorPayload) {
   dashboard.hidden = false;
 }
 
+const ACTIVE_POLL_MS = 5_000;
+const IDLE_POLL_MS = 30_000;
+
+let connected = false;
+let silentRefreshing = false;
+let pollTimer: number | null = null;
+
+function clearAutoRefresh() {
+  if (pollTimer !== null) {
+    window.clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function scheduleAutoRefresh() {
+  clearAutoRefresh();
+  if (!connected || document.hidden) return;
+  const hasRunning = Boolean(lastPayload?.jobs.some((job) => job.status === "running"));
+  pollTimer = window.setTimeout(() => void runSilentRefresh(), hasRunning ? ACTIVE_POLL_MS : IDLE_POLL_MS);
+}
+
+async function runSilentRefresh() {
+  if (
+    !connected ||
+    document.hidden ||
+    busy ||
+    silentRefreshing ||
+    dispatchModeSelect.isOpen() ||
+    defaultEffortSelect.isOpen()
+  ) {
+    scheduleAutoRefresh();
+    return;
+  }
+  silentRefreshing = true;
+  try {
+    const result = await app.callServerTool({ name: "codex_monitor_refresh", arguments: { refresh: false } });
+    if (!result.isError && result.structuredContent) {
+      render(result.structuredContent as MonitorPayload);
+    }
+  } catch {
+    // Ignore transient errors during background polling.
+  } finally {
+    silentRefreshing = false;
+    scheduleAutoRefresh();
+  }
+}
+
 function render(payload: MonitorPayload) {
   lastPayload = payload;
   renderSettings(payload.settings);
   renderDashboard(payload);
+  scheduleAutoRefresh();
 }
 
 function applyLocale() {
@@ -452,12 +727,19 @@ function applyLocale() {
   setText("dispatch-mode-label", strings.dispatchModeLabel);
   setText("default-effort-label", strings.defaultEffortLabel);
   setText("isolate-worktree-label", strings.isolateWorktreeLabel);
-  for (const option of dispatchModeSelect.options) {
-    option.textContent = strings.dispatchModes[option.value as DispatchMode].label;
-  }
-  for (const option of defaultEffortSelect.options) {
-    option.textContent = strings.effortOptions[option.value as DefaultEffortSetting];
-  }
+  dispatchModeSelect.setOptions(
+    (Object.keys(strings.dispatchModes) as DispatchMode[]).map((value) => ({
+      value,
+      label: strings.dispatchModes[value].label,
+      hint: strings.dispatchModes[value].hint,
+    }))
+  );
+  defaultEffortSelect.setOptions(
+    (Object.keys(strings.effortOptions) as DefaultEffortSetting[]).map((value) => ({
+      value,
+      label: strings.effortOptions[value],
+    }))
+  );
   renderSettingsDetails();
   setText("plan-label", strings.planLabel);
   setText("credits-label", strings.creditsLabel);
@@ -474,8 +756,8 @@ function applyLocale() {
 function setBusy(value: boolean) {
   busy = value;
   refresh.disabled = value;
-  dispatchModeSelect.disabled = value;
-  defaultEffortSelect.disabled = value;
+  dispatchModeSelect.setDisabled(value);
+  defaultEffortSelect.setDisabled(value);
   isolateWorktreeToggle.disabled = value;
   for (const button of jobs.querySelectorAll<HTMLButtonElement>("[data-cancel-job]")) {
     button.disabled = value;
@@ -537,24 +819,32 @@ app.ontoolresult = (result) => {
 };
 app.onhostcontextchanged = (context) => applyContext(context);
 refresh.onclick = () => void updateMonitor("codex_monitor_refresh", { refresh: true }, "refreshing");
-dispatchModeSelect.onchange = () => void saveSettings({ dispatchMode: dispatchModeSelect.value as DispatchMode });
-defaultEffortSelect.onchange = () => void saveSettings({ defaultEffort: defaultEffortSelect.value as DefaultEffortSetting });
 isolateWorktreeToggle.onchange = () => void saveSettings({ isolateWorktree: isolateWorktreeToggle.checked });
 langToggle.onclick = () => {
   currentLang = currentLang === "zh" ? "en" : "zh";
   applyLocale();
 };
 
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearAutoRefresh();
+  } else if (connected) {
+    void runSilentRefresh();
+  }
+});
+
 applyLocale();
 
 async function connect() {
   try {
     await app.connect();
+    connected = true;
     applyContext(app.getHostContext());
     refresh.disabled = false;
     if (dashboard.hidden && lastStatusKey === "connecting") {
       showStatus("loading");
     }
+    scheduleAutoRefresh();
   } catch {
     showStatus("connectError");
   }
