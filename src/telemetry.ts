@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { TelemetryEntry } from "./types.js";
+import type { TelemetryEntry, TokenUsage } from "./types.js";
 
 const DEFAULT_TELEMETRY_PATH = path.join(
   os.homedir(),
@@ -9,6 +9,12 @@ const DEFAULT_TELEMETRY_PATH = path.join(
   "config",
   "codex-bridge-telemetry.jsonl"
 );
+
+function isTokenUsage(usage: TokenUsage | null): usage is TokenUsage {
+  return Boolean(usage && typeof usage === "object" && !Array.isArray(usage) &&
+    [usage.inputTokens, usage.cachedInputTokens, usage.outputTokens, usage.totalTokens].every(Number.isFinite) &&
+    (usage.reasoningOutputTokens === undefined || Number.isFinite(usage.reasoningOutputTokens)));
+}
 
 /** Appends local JSONL telemetry and computes 24h usage pacing metrics. */
 export class TelemetryStore {
@@ -78,6 +84,7 @@ export class TelemetryStore {
             (entry.task === undefined || typeof entry.task === "string") &&
             (entry.resultSummary === undefined || typeof entry.resultSummary === "string") &&
             (entry.verifyPassed == null || typeof entry.verifyPassed === "boolean") &&
+            (entry.tokenUsage === undefined || isTokenUsage(entry.tokenUsage)) &&
             (entry.artifacts === undefined || (entry.artifacts &&
               typeof entry.artifacts === "object" && !Array.isArray(entry.artifacts) &&
               [entry.artifacts.diff, entry.artifacts.verifyLog, entry.artifacts.codexLog]

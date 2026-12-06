@@ -8,17 +8,19 @@ import { z } from "zod";
 import { discoverCodexBinary } from "./binary-discovery.js";
 import { CodexConfigStore, type CodexEffort } from "./codex-config.js";
 import { CodexRpcClient, type CodexModel } from "./codex-rpc.js";
-import { buildAnchoredPrompt, downgradeHealEffort, resolveSupportedEffort } from "./dispatch-helpers.js";
+import { buildAnchoredPrompt, diffTokenUsage, downgradeHealEffort, resolveSupportedEffort } from "./dispatch-helpers.js";
 import { QuotaGuard, YELLOW_WORKTREE_BLOCK_REASON } from "./quota-guard.js";
 import { SettingsStore, type DefaultEffortSetting } from "./settings.js";
 import { TelemetryStore } from "./telemetry.js";
 import type {
   DispatchInput,
   EffortLevel,
+  JobActivity,
   JobRecord,
   L0DigestCard,
   SandboxMode,
   TelemetryEntry,
+  TokenUsage,
   WhipInput,
 } from "./types.js";
 import {
@@ -144,8 +146,9 @@ async function buildMonitorPayload(forceRefresh = false) {
   const runningJobs = Array.from(jobs.values())
     .filter((job) => job.status === "running")
     .sort((a, b) => b.startedAt - a.startedAt)
-    .map(({ jobId, threadId, startedAt, event, model, effort, sandbox, round, task }) => ({
+    .map(({ jobId, threadId, startedAt, event, model, effort, sandbox, round, task, currentActivity, liveTokenUsage }) => ({
       jobId, threadId: threadId.slice(0, 256), startedAt, event, model, effort, sandbox, round, task,
+      currentActivity, tokenUsage: liveTokenUsage,
     }));
   const page = monitorRunsPage();
 
@@ -466,6 +469,8 @@ server.tool(
     job.cancelRequested = false;
     job.turnId = undefined;
     job.finishedAt = undefined;
+    job.currentActivity = undefined;
+    job.liveTokenUsage = undefined;
     const minRemainingPercent = snapshot.windows[0]?.remainingPercent ?? null;
     job.promise = executeWhipRound(job, input, quotaHeader, minRemainingPercent)
       .catch((error: unknown) => {
@@ -593,6 +598,7 @@ function recordRun(
     minRemainingPercent,
     resultSummary: card.summary,
     verifyPassed: card.verify?.passed ?? null,
+    tokenUsage: job.liveTokenUsage,
     artifacts: {
       diff: card.artifacts.diffPath ?? null,
       verifyLog: card.artifacts.verifyLogPath ?? null,
@@ -631,20 +637,9 @@ async function executeDispatchJob(
       path.join(workCwd, ".codex-runs", record.jobId, "tree0.idx")
     );
 
-    const prompt = buildAnchoredPrompt(input.task, input.anchors, input.verify_cmd);
-    const turnResult = await rpcClient.runTurn({
-      threadId,
-      prompt,
-      cwd: workCwd,
-      sandbox: record.sandbox,
-      effort: record.effort,
-      timeoutSec: input.timeout_sec ?? 600,
-      onTurnStarted: (turnId) => trackJobTurn(record, turnId),
-    });
-    record.turnId = undefined;
-
-    const { verifyResult, autoHealCount, extraLog, healSummary } = await runVerifyWithAutoHeal({
+    const { turnResult, verifyResult, autoHealCount, extraLog, healSummary } = await runJobRound({
       record,
+      prompt: buildAnchoredPrompt(input.task, input.anchors, input.verify_cmd),
       verifyCmd: input.verify_cmd,
       autoHeal: input.auto_heal ?? 1,
       cwd: workCwd,
@@ -672,7 +667,6 @@ async function executeDispatchJob(
     const cardStatus = resolveCardStatus(record.cancelRequested, turnResult.status, verifyResult?.passed);
 
     record.status = cardStatus;
-    record.finishedAt = Date.now();
 
     const card: L0DigestCard = {
       status: cardStatus,
@@ -697,12 +691,12 @@ async function executeDispatchJob(
 
     record.card = card;
     recordRun(record, card, await readPostRunRemainingPercent(minRemainingPercent));
+    record.finishedAt = Date.now();
 
     return card;
   } catch (err) {
     record.status = record.cancelRequested ? "cancelled" : "failed";
     record.turnId = undefined;
-    record.finishedAt = Date.now();
     if (record.worktreePath) {
       cleanupWorktree(baseCwd, record.worktreePath);
     }
@@ -720,6 +714,7 @@ async function executeDispatchJob(
     };
     record.card = card;
     recordRun(record, card, await readPostRunRemainingPercent(minRemainingPercent));
+    record.finishedAt = Date.now();
     return card;
   }
 }
@@ -734,19 +729,9 @@ async function executeWhipRound(
   const workCwd = record.worktreePath ?? record.cwd;
   const prevTree = record.lastTreeHash ?? null;
 
-  const turnResult = await rpcClient.runTurn({
-    threadId: record.threadId,
-    prompt: input.feedback,
-    cwd: workCwd,
-    sandbox: record.sandbox,
-    effort: record.effort,
-    timeoutSec: input.timeout_sec ?? 600,
-    onTurnStarted: (turnId) => trackJobTurn(record, turnId),
-  });
-  record.turnId = undefined;
-
-  const { verifyResult, autoHealCount, extraLog, healSummary } = await runVerifyWithAutoHeal({
+  const { turnResult, verifyResult, autoHealCount, extraLog, healSummary } = await runJobRound({
     record,
+    prompt: input.feedback,
     verifyCmd: input.verify_cmd,
     autoHeal: 1,
     cwd: workCwd,
@@ -798,13 +783,49 @@ async function executeWhipRound(
   return card;
 }
 
-async function runVerifyWithAutoHeal(args: {
+interface VerifyOptions {
   record: JobRecord;
   verifyCmd?: string;
   autoHeal: 0 | 1;
   cwd: string;
   timeoutSec: number;
-}): Promise<{
+}
+
+async function runJobRound(args: VerifyOptions & { prompt: string }) {
+  const { record, prompt, cwd, timeoutSec } = args;
+  const baselineTokens = record.event === "whip" ? record.threadTotalTokens : undefined;
+  let latestUsage: TokenUsage | undefined;
+  const callbacks = {
+    onTurnStarted: (turnId: string) => trackJobTurn(record, turnId),
+    onActivity: (activity: JobActivity) => { record.currentActivity = activity; },
+    onTokenUsage: (usage: TokenUsage) => {
+      latestUsage = usage;
+      record.liveTokenUsage = diffTokenUsage(usage, baselineTokens);
+    },
+  };
+
+  try {
+    const turnResult = await rpcClient.runTurn({
+      threadId: record.threadId,
+      prompt,
+      cwd,
+      sandbox: record.sandbox,
+      effort: record.effort,
+      timeoutSec,
+      ...callbacks,
+    });
+    record.turnId = undefined;
+    const verification = await runVerifyWithAutoHeal(args, callbacks);
+    return { turnResult, ...verification };
+  } finally {
+    if (latestUsage) record.threadTotalTokens = latestUsage;
+  }
+}
+
+async function runVerifyWithAutoHeal(
+  args: VerifyOptions,
+  callbacks: Pick<Parameters<CodexRpcClient["runTurn"]>[0], "onTurnStarted" | "onActivity" | "onTokenUsage">
+): Promise<{
   verifyResult?: Awaited<ReturnType<typeof runVerifyCommand>>;
   autoHealCount: number;
   extraLog: string;
@@ -815,6 +836,7 @@ async function runVerifyWithAutoHeal(args: {
     return { autoHealCount: 0, extraLog: "" };
   }
 
+  record.currentActivity = { kind: "verify", detail: args.verifyCmd };
   let verifyResult = await runVerifyCommand(args.verifyCmd, args.cwd);
   let autoHealCount = 0;
   let extraLog = "";
@@ -837,6 +859,7 @@ async function runVerifyWithAutoHeal(args: {
       verifyResult.excerpt,
     ].join("\n\n");
 
+    record.currentActivity = { kind: "heal" };
     const healTurn = await rpcClient.runTurn({
       threadId: record.threadId,
       prompt: healPrompt,
@@ -844,7 +867,7 @@ async function runVerifyWithAutoHeal(args: {
       sandbox: record.sandbox,
       effort: downgradeHealEffort(record.effort),
       timeoutSec: args.timeoutSec,
-      onTurnStarted: (turnId) => trackJobTurn(record, turnId),
+      ...callbacks,
     });
     record.turnId = undefined;
     autoHealCount = 1;
@@ -852,6 +875,7 @@ async function runVerifyWithAutoHeal(args: {
     healSummary = healTurn.assistantText || healTurn.errorMessage;
     if (record.cancelRequested) return { verifyResult, autoHealCount, extraLog, healSummary };
 
+    record.currentActivity = { kind: "verify", detail: args.verifyCmd };
     const secondVerify = await runVerifyCommand(args.verifyCmd, args.cwd);
     if (secondVerify.errorHash && secondVerify.errorHash === firstHash) {
       extraLog += "\n[auto_heal_dedup] identical failure hash detected; stopping auto-heal.";

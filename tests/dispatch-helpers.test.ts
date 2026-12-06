@@ -3,11 +3,42 @@ import test from "node:test";
 import type { CodexModel } from "../src/codex-rpc.js";
 import {
   buildAnchoredPrompt,
+  diffTokenUsage,
   downgradeHealEffort,
   normalizeAnchors,
   resolveSupportedEffort,
 } from "../src/dispatch-helpers.js";
-import type { FileAnchor } from "../src/types.js";
+import type { FileAnchor, TokenUsage } from "../src/types.js";
+
+const priorUsage: TokenUsage = {
+  inputTokens: 120, cachedInputTokens: 40, outputTokens: 30, reasoningOutputTokens: 10, totalTokens: 150,
+};
+
+test("uses the current token usage when a round has no baseline", () => {
+  assert.deepEqual(diffTokenUsage(priorUsage), priorUsage);
+  assert.equal(diffTokenUsage(undefined, priorUsage), undefined);
+});
+
+test("subtracts cumulative token usage field by field", () => {
+  const current = {
+    inputTokens: 200, cachedInputTokens: 100, outputTokens: 60, reasoningOutputTokens: 13, totalTokens: 260,
+  };
+  assert.deepEqual(diffTokenUsage(current, priorUsage), {
+    inputTokens: 80, cachedInputTokens: 60, outputTokens: 30, reasoningOutputTokens: 3, totalTokens: 110,
+  });
+});
+
+test("clamps regressing token counts and preserves optional reasoning counts", () => {
+  const current = { inputTokens: 20, cachedInputTokens: 5, outputTokens: 2, totalTokens: 22 };
+  const zero = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, totalTokens: 0 };
+  assert.deepEqual(diffTokenUsage(current, priorUsage), zero);
+  assert.deepEqual(diffTokenUsage({ ...current, reasoningOutputTokens: 1 }, priorUsage), {
+    ...zero, reasoningOutputTokens: 0,
+  });
+  assert.deepEqual(diffTokenUsage({ ...current, reasoningOutputTokens: 1 }, current), {
+    ...zero, reasoningOutputTokens: 1,
+  });
+});
 
 test("sorts and merges overlapping or adjacent anchors across slash styles", () => {
   const anchors: FileAnchor[] = [

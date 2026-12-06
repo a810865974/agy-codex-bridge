@@ -1,7 +1,20 @@
 import type { CodexModel } from "./codex-rpc.js";
-import type { EffortLevel, FileAnchor } from "./types.js";
+import type { EffortLevel, FileAnchor, TokenUsage } from "./types.js";
 
 const EFFORT_LEVELS: EffortLevel[] = ["low", "medium", "high", "ultra"];
+
+export function diffTokenUsage(curr?: TokenUsage, prev?: TokenUsage): TokenUsage | undefined {
+  if (!curr || !prev) return curr;
+  return {
+    inputTokens: Math.max(0, curr.inputTokens - prev.inputTokens),
+    cachedInputTokens: Math.max(0, curr.cachedInputTokens - prev.cachedInputTokens),
+    outputTokens: Math.max(0, curr.outputTokens - prev.outputTokens),
+    ...(curr.reasoningOutputTokens !== undefined && {
+      reasoningOutputTokens: Math.max(0, curr.reasoningOutputTokens - (prev.reasoningOutputTokens ?? 0)),
+    }),
+    totalTokens: Math.max(0, curr.totalTokens - prev.totalTokens),
+  };
+}
 
 export function normalizeAnchors(anchors: FileAnchor[] = []): FileAnchor[] {
   const files = new Map<string, FileAnchor[]>();

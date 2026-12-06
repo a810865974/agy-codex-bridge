@@ -42,6 +42,26 @@ test("handles missing, empty, and malformed telemetry and keeps legacy entries",
   assert.deepEqual(store.getEntriesPage(), { items: [legacy], total: 1, completedCount: 1, hasMore: false });
 });
 
+test("round-trips token usage alongside legacy runs and rejects invalid usage", (t) => {
+  const store = tempStore(t);
+  const legacy = run(10);
+  const usage = { inputTokens: 200, cachedInputTokens: 144, outputTokens: 30, totalTokens: 230 };
+  const withoutReasoning = { ...run(20), tokenUsage: usage };
+  const withReasoning = { ...run(30), tokenUsage: { ...usage, reasoningOutputTokens: 12 } };
+  for (const entry of [legacy, withoutReasoning, withReasoning]) store.record(entry);
+
+  for (const tokenUsage of [null, [], { ...usage, cachedInputTokens: "144" },
+    { ...usage, reasoningOutputTokens: null }, { ...usage, totalTokens: undefined }]) {
+    fs.appendFileSync(store.filePath, `${JSON.stringify({ ...run(40), tokenUsage })}\n`, "utf8");
+  }
+  // JSON.parse produces Infinity for a numeric literal outside the finite range.
+  fs.appendFileSync(store.filePath,
+    `${JSON.stringify({ ...run(50), tokenUsage: usage }).replace('"totalTokens":230', '"totalTokens":1e999')}\n`,
+    "utf8");
+
+  assert.deepEqual(new TelemetryStore(store.filePath).getRecentEntries(), [withReasoning, withoutReasoning, legacy]);
+});
+
 test("uses a 15-run default page and caps the saved task and summary", (t) => {
   const store = tempStore(t);
   for (let ts = 0; ts < 15; ts++) store.record(run(ts));

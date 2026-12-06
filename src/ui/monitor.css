@@ -423,6 +423,13 @@ tbody tr:hover td, tbody tr:focus-within td { background: var(--color-background
 .run-trigger.run-failed { color: var(--color-text-danger, var(--bad)); font-weight: 650; }
 
 .run-brief { overflow-wrap: anywhere; }
+.run-activity {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-info, var(--accent));
+  font-size: 11px;
+}
 .run-snippet {
   display: -webkit-box;
   -webkit-box-orient: vertical;

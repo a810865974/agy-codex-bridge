@@ -2,6 +2,7 @@ import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextp
 import { z } from "zod/v4";
 import type { MonitorPayload } from "../mcp-server.js";
 import type { BridgeSettings, DispatchMode } from "../settings.js";
+import type { JobActivity, TokenUsage } from "../types.js";
 
 type SettingsPatch = Partial<BridgeSettings> & { codexModel?: string; codexEffort?: BridgeSettings["defaultEffort"] };
 
@@ -83,7 +84,17 @@ const MESSAGES = {
     duration: (seconds: string) => `耗时 ${seconds}s`,
     earlierRun: "早期记录（无任务详情）",
     detailHint: "点击查看完整详情",
-    detailFields: { model: "模型", effort: "推理强度", sandbox: "沙箱", duration: "耗时", quota: "剩余额度", task: "任务", result: "执行结果" },
+    detailFields: { model: "模型", effort: "推理强度", sandbox: "沙箱", duration: "耗时", quota: "剩余额度", token: "Token", step: "当前步骤", task: "任务", result: "执行结果" },
+    cached: (percent: number) => `缓存 ${percent}%`,
+    tokenBreakdown: (input: string, output: string) => `输入 ${input} / 输出 ${output}`,
+    activity: {
+      reasoning: () => "正在推理…",
+      command: (detail?: string) => detail ? `执行命令：${detail}` : "执行命令…",
+      file: (detail?: string) => detail ? `编辑文件：${detail}` : "编辑文件…",
+      message: () => "输出总结…",
+      verify: (detail?: string) => detail ? `本地验证：${detail}` : "本地验证…",
+      heal: () => "自动修复中…",
+    },
     verifyPassed: "验证通过",
     verifyFailed: "验证失败",
     jobStatuses: {
@@ -170,7 +181,17 @@ const MESSAGES = {
     duration: (seconds: string) => `Duration ${seconds}s`,
     earlierRun: "Earlier run (no details)",
     detailHint: "Click for full details",
-    detailFields: { model: "Model", effort: "Reasoning effort", sandbox: "Sandbox", duration: "Duration", quota: "Quota left", task: "Task", result: "Result" },
+    detailFields: { model: "Model", effort: "Reasoning effort", sandbox: "Sandbox", duration: "Duration", quota: "Quota left", token: "Token", step: "Current step", task: "Task", result: "Result" },
+    cached: (percent: number) => `${percent}% cached`,
+    tokenBreakdown: (input: string, output: string) => `In ${input} / Out ${output}`,
+    activity: {
+      reasoning: () => "Reasoning…",
+      command: (detail?: string) => detail ? `Running command: ${detail}` : "Running command…",
+      file: (detail?: string) => detail ? `Editing file: ${detail}` : "Editing file…",
+      message: () => "Writing summary…",
+      verify: (detail?: string) => detail ? `Verifying locally: ${detail}` : "Verifying locally…",
+      heal: () => "Auto-healing…",
+    },
     verifyPassed: "Verify passed",
     verifyFailed: "Verify failed",
     jobStatuses: {
@@ -575,6 +596,42 @@ function isRunning(run: Run): run is RunningJob {
   return "startedAt" in run;
 }
 
+function latestRunningJob(anchor: HTMLTableRowElement, payload = lastPayload): RunningJob | undefined {
+  return payload?.runningJobs.find((run) =>
+    run.jobId === anchor.dataset.jobId && String(run.startedAt) === anchor.dataset.startedAt);
+}
+
+function formatTokenCount(count: number): string {
+  if (count < 1000) return String(Math.round(count));
+  const [divisor, suffix] = count >= 1_000_000 ? [1_000_000, "M"] as const : [1000, "k"] as const;
+  return `${(count / divisor).toFixed(1).replace(/\.0$/, "")}${suffix}`;
+}
+
+function formatCacheHit(usage: TokenUsage): string {
+  const { inputTokens, cachedInputTokens } = usage;
+  return inputTokens > 0 && cachedInputTokens > 0
+    ? t().cached(Math.round(cachedInputTokens / inputTokens * 100))
+    : "";
+}
+
+function formatTokensCompact(usage?: TokenUsage): string {
+  if (!usage) return "";
+  const total = `${formatTokenCount(usage.totalTokens)} tok`;
+  const cache = formatCacheHit(usage);
+  if (!cache) return total;
+  return currentLang === "zh" ? `${total}（${cache}）` : `${total} (${cache})`;
+}
+
+function formatTokensDetail(usage: TokenUsage): string {
+  const input = formatTokenCount(usage.inputTokens);
+  const cache = formatCacheHit(usage);
+  return t().tokenBreakdown(cache ? `${input} (${cache})` : input, formatTokenCount(usage.outputTokens));
+}
+
+function formatActivity(activity?: JobActivity): string {
+  return activity ? t().activity[activity.kind](activity.detail) : "";
+}
+
 function runEvent(run: Run) {
   return t().events[run.event] ?? run.event;
 }
@@ -637,17 +694,30 @@ function runEffortLabel(effort: Run["effort"]) {
   return t().effortOptions[effort === "ultra" ? "xhigh" : effort];
 }
 
+function updateRunBrief(run: Run) {
+  const tokenSummary = formatTokensCompact(run.tokenUsage);
+  briefCard.querySelector(".run-token-summary")!.textContent = tokenSummary ? ` · ${tokenSummary}` : "";
+  const activity = briefCard.querySelector<HTMLDivElement>(".run-activity")!;
+  activity.textContent = formatActivity(isRunning(run) ? run.currentActivity : undefined);
+  activity.hidden = !activity.textContent;
+}
+
 function showRunBrief(anchor: HTMLTableRowElement, run: Run) {
   if (detailAnchor || customSelects.some((select) => select.isOpen())) return;
+  run = latestRunningJob(anchor) ?? run;
   briefAnchor = anchor;
   const runtime = element("div", undefined, "muted");
-  showRunRuntime(run, runtime, true);
+  const duration = element("span");
+  showRunRuntime(run, duration, true);
+  runtime.append(duration, element("span", undefined, "run-token-summary"));
   briefCard.replaceChildren(
     element("strong", `${run.model || t().unknown} · ${runEffortLabel(run.effort)}`),
     runtime,
+    element("div", undefined, "run-activity"),
     element("p", run.task?.trim() || t().earlierRun, "run-snippet"),
     element("small", t().detailHint, "muted")
   );
+  updateRunBrief(run);
   briefCard.hidden = false;
   positionRunCard(briefCard, anchor);
 }
@@ -662,12 +732,25 @@ function closeRunDetail(restoreFocus = false) {
   flushPendingRuns();
 }
 
-function openRunDetail(anchor: HTMLTableRowElement, run: Run, payload: MonitorPayload) {
+function updateRunDetail(run: Run) {
+  for (const [selector, text] of [
+    [".run-detail-tokens", run.tokenUsage ? formatTokensDetail(run.tokenUsage) : ""],
+    [".run-detail-activity", formatActivity(isRunning(run) ? run.currentActivity : undefined)],
+  ]) {
+    const field = detailCard.querySelector<HTMLElement>(selector)!;
+    field.textContent = text;
+    field.hidden = !text;
+    (field.previousElementSibling as HTMLElement).hidden = !text;
+  }
+}
+
+function openRunDetail(anchor: HTMLTableRowElement, initialRun: Run, payload: MonitorPayload) {
   if (detailAnchor === anchor) {
     closeRunDetail(true);
-    if (anchor.isConnected) showRunBrief(anchor, run);
+    if (anchor.isConnected) showRunBrief(anchor, initialRun);
     return;
   }
+  const run = latestRunningJob(anchor) ?? initialRun;
   detailAnchor = anchor;
   hideRunBrief();
   hideTooltip();
@@ -695,11 +778,14 @@ function openRunDetail(anchor: HTMLTableRowElement, run: Run, payload: MonitorPa
     [fields.sandbox, run.sandbox],
     [fields.duration, runtime],
     [fields.quota, quotaLeft(run, payload)],
+    [fields.token, element("dd", undefined, "run-detail-tokens")],
+    [fields.step, element("dd", undefined, "run-detail-activity")],
   ] as const) {
     metadata.append(element("dt", label), typeof value === "string" ? element("dd", value) : value);
   }
 
   detailCard.replaceChildren(header, metadata);
+  updateRunDetail(run);
   detailCard.append(element("h4", fields.task), element("p", run.task || strings.earlierRun, "run-full-text"));
   detailCard.append(
     element("h4", fields.result),
@@ -752,6 +838,8 @@ function appendRunRow(body: HTMLTableSectionElement, run: Run, payload: MonitorP
   row.insertCell().append(button);
   const duration = row.insertCell();
   if (running) {
+    row.dataset.jobId = run.jobId;
+    row.dataset.startedAt = String(run.startedAt);
     duration.append(element("span", t().runningDuration, "active-pill"));
   } else {
     duration.textContent = `${runDuration(run)}s`;
@@ -996,12 +1084,25 @@ async function runSilentRefresh() {
     if (!customSelects.some((select) => select.isOpen())) renderSettings(payload);
     dashboard.hidden = false;
 
+    lastPayload = payload;
+    if (briefAnchor) {
+      const run = latestRunningJob(briefAnchor, payload);
+      if (run) {
+        updateRunBrief(run);
+        positionRunCard(briefCard, briefAnchor);
+      }
+    }
+    if (detailAnchor) {
+      const run = latestRunningJob(detailAnchor, payload);
+      if (run) {
+        updateRunDetail(run);
+        positionRunCard(detailCard, detailAnchor);
+      }
+    }
+
     const nextSig = runsSignature(payload);
     pendingRunsPayload = null;
-    if (nextSig === lastRunsSignature) {
-      lastPayload = payload;
-      return;
-    }
+    if (nextSig === lastRunsSignature) return;
 
     const withHistory = await fillRunHistoryGap(payload);
     if (version !== stateVersion || busy || !withHistory) return;

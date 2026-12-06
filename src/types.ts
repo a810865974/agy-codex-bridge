@@ -156,6 +156,19 @@ export interface L0DigestCard {
   note?: string;
 }
 
+export interface TokenUsage {
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  reasoningOutputTokens?: number;
+  totalTokens: number;
+}
+
+export interface JobActivity {
+  kind: "reasoning" | "command" | "file" | "message" | "verify" | "heal";
+  detail?: string;
+}
+
 /** In-memory tracking record for active/completed jobs and threads. */
 export interface JobRecord {
   jobId: string;
@@ -178,6 +191,9 @@ export interface JobRecord {
   card?: L0DigestCard;
   promise?: Promise<L0DigestCard>;
   cancelRequested?: boolean;
+  currentActivity?: JobActivity;
+  liveTokenUsage?: TokenUsage;
+  threadTotalTokens?: TokenUsage;
 }
 
 /** Local JSONL telemetry entry. */
@@ -196,5 +212,6 @@ export interface TelemetryEntry {
   task?: string;
   resultSummary?: string;
   verifyPassed?: boolean | null;
+  tokenUsage?: TokenUsage;
   artifacts?: { diff?: string | null; verifyLog?: string | null; codexLog?: string | null };
 }

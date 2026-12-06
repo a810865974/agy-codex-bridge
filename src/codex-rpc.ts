@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import readline from "node:readline";
-import type { EffortLevel, RateLimitsPayload, SandboxMode } from "./types.js";
+import type { EffortLevel, JobActivity, RateLimitsPayload, SandboxMode, TokenUsage } from "./types.js";
 
 interface JsonRpcResponse {
   id?: number;
@@ -24,6 +24,7 @@ export interface TurnExecutionResult {
   commandOutputs: string[];
   errorMessage?: string;
   rawLog: string;
+  tokenUsage?: TokenUsage;
 }
 
 export interface CodexModel {
@@ -144,6 +145,8 @@ export class CodexRpcClient {
     effort: EffortLevel;
     timeoutSec: number;
     onTurnStarted?: (turnId: string) => void;
+    onActivity?: (activity: JobActivity) => void;
+    onTokenUsage?: (usage: TokenUsage) => void;
   }): Promise<TurnExecutionResult> {
     await this.ensureInitialized();
 
@@ -152,6 +155,7 @@ export class CodexRpcClient {
     const completedMessages: string[] = [];
     const commandOutputs: string[] = [];
     const rawLogs: string[] = [];
+    let tokenUsage: TokenUsage | undefined;
 
     return await new Promise<TurnExecutionResult>((resolve, reject) => {
       let settled = false;
@@ -176,13 +180,25 @@ export class CodexRpcClient {
           commandOutputs,
           errorMessage: `Turn timed out after ${params.timeoutSec}s`,
           rawLog: rawLogs.join("\n"),
+          tokenUsage,
         });
       }, params.timeoutSec * 1000);
 
       const listener = (method: string, notif: Record<string, unknown>) => {
         if (notif.threadId !== params.threadId) return;
+        if (activeTurnId && typeof notif.turnId === "string" && notif.turnId !== activeTurnId) return;
 
-        if (method === "item/agentMessage/delta") {
+        if (method === "thread/tokenUsage/updated") {
+          const usage = notif.tokenUsage as { total?: unknown; last?: unknown } | undefined;
+          const update = parseTokenUsage(usage?.total) ?? parseTokenUsage(usage?.last);
+          if (update) {
+            tokenUsage = update;
+            params.onTokenUsage?.(update);
+          }
+        } else if (method === "item/started" || method === "item/updated") {
+          const activity = parseItemActivity(notif.item);
+          if (activity) params.onActivity?.(activity);
+        } else if (method === "item/agentMessage/delta") {
           if (typeof notif.delta === "string") {
             deltaText += notif.delta;
           }
@@ -205,7 +221,7 @@ export class CodexRpcClient {
             status?: "completed" | "interrupted" | "failed";
             error?: { message?: string } | null;
           } | undefined;
-          if (settled) return;
+          if (settled || (activeTurnId && turn?.id && turn.id !== activeTurnId)) return;
           settled = true;
           cleanup();
           const finalStatus = turn?.status ?? "completed";
@@ -217,6 +233,7 @@ export class CodexRpcClient {
             commandOutputs,
             errorMessage: turn?.error?.message,
             rawLog: rawLogs.join("\n"),
+            tokenUsage,
           });
         }
       };
@@ -336,6 +353,49 @@ export class CodexRpcClient {
         listener(msg.method, params);
       }
     }
+  }
+}
+
+function parseTokenUsage(value: unknown): TokenUsage | undefined {
+  if (!value || typeof value !== "object") return;
+  const { inputTokens, cachedInputTokens, outputTokens, reasoningOutputTokens, totalTokens } =
+    value as Partial<TokenUsage>;
+  if (
+    typeof inputTokens !== "number" || !Number.isFinite(inputTokens) ||
+    typeof cachedInputTokens !== "number" || !Number.isFinite(cachedInputTokens) ||
+    typeof outputTokens !== "number" || !Number.isFinite(outputTokens)
+  ) return;
+  const total = totalTokens === undefined ? inputTokens + outputTokens : totalTokens;
+  if (!Number.isFinite(total)) return;
+  return {
+    inputTokens,
+    cachedInputTokens,
+    outputTokens,
+    ...(Number.isFinite(reasoningOutputTokens) && { reasoningOutputTokens }),
+    totalTokens: total,
+  };
+}
+
+function parseItemActivity(value: unknown): JobActivity | undefined {
+  if (!value || typeof value !== "object") return;
+  const item = value as Record<string, unknown>;
+  switch (item.type) {
+    case "commandExecution": {
+      const command = Array.isArray(item.command) && item.command.every((part) => typeof part === "string")
+        ? item.command.join(" ")
+        : item.command;
+      const detail = typeof command === "string" ? command.replace(/\s+/g, " ").trim().slice(0, 140) : "";
+      return { kind: "command", ...(detail && { detail }) };
+    }
+    case "fileChange": {
+      const changes = Array.isArray(item.changes) ? item.changes as Array<{ path?: unknown } | null> : [];
+      const detail = changes.find((change) => typeof change?.path === "string" && change.path)?.path ?? item.path;
+      return { kind: "file", ...(typeof detail === "string" && detail && { detail }) };
+    }
+    case "reasoning":
+      return { kind: "reasoning" };
+    case "agentMessage":
+      return { kind: "message" };
   }
 }
 
