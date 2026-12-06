@@ -104,32 +104,28 @@ h3 { font-size: 12.5px; font-weight: 650; color: var(--color-text-secondary, var
 .facts {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
   margin-top: 8px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: var(--color-background-secondary, var(--surface-subtle));
 }
 
 .facts > div {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  padding-inline-end: 8px;
-}
-
-.facts > div + div {
-  border-inline-start: 1px solid var(--color-border-primary, var(--line));
-  padding-inline: 8px 0;
+  justify-content: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--color-background-secondary, var(--surface-subtle));
 }
 
 dt, .muted, .message, th { color: var(--color-text-secondary, var(--muted)); }
 .muted, .message { font-size: 12px; }
-.facts dt { font-size: 12px; font-weight: 500; text-align: start; }
+.facts dt { font-size: 13px; font-weight: 500; text-align: start; }
 .facts dd {
   color: var(--color-text-primary, var(--ink));
-  font-size: 14px;
-  font-weight: 650;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
   text-align: end;
   overflow-wrap: anywhere;
