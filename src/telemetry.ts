@@ -21,7 +21,12 @@ export class TelemetryStore {
   record(entry: TelemetryEntry): void {
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      fs.appendFileSync(this.filePath, `${JSON.stringify(entry)}\n`, "utf8");
+      const { task, resultSummary } = entry;
+      fs.appendFileSync(this.filePath, `${JSON.stringify({
+        ...entry,
+        task: task?.slice(0, 2000),
+        resultSummary: resultSummary?.slice(0, 2000),
+      })}\n`, "utf8");
     } catch {
       // Telemetry failures must never break task execution.
     }
@@ -29,7 +34,27 @@ export class TelemetryStore {
 
   getRecentEntries(limit = 15): TelemetryEntry[] {
     if (!Number.isFinite(limit) || limit < 1) return [];
+    return this.getEntriesPage(0, Math.trunc(limit)).items;
+  }
 
+  getEntriesPage(offset = 0, limit = 15): {
+    items: TelemetryEntry[];
+    total: number;
+    completedCount: number;
+    hasMore: boolean;
+  } {
+    const start = Number.isFinite(offset) ? Math.max(0, Math.trunc(offset)) : 0;
+    const size = Number.isFinite(limit) ? Math.max(0, Math.trunc(limit)) : 15;
+    const entries = this.readEntries();
+    return {
+      items: entries.reverse().sort((a, b) => b.ts - a.ts).slice(start, start + size),
+      total: entries.length,
+      completedCount: entries.filter((entry) => entry.status === "completed").length,
+      hasMore: start + size < entries.length,
+    };
+  }
+
+  private readEntries(): TelemetryEntry[] {
     try {
       const entries: TelemetryEntry[] = [];
       for (const line of fs.readFileSync(this.filePath, "utf8").split(/\r?\n/)) {
@@ -47,7 +72,16 @@ export class TelemetryStore {
             typeof entry.autoHealCount === "number" && Number.isFinite(entry.autoHealCount) &&
             (entry.minRemainingPercent === null ||
               (typeof entry.minRemainingPercent === "number" && Number.isFinite(entry.minRemainingPercent))) &&
-            (entry.threadId === undefined || typeof entry.threadId === "string")
+            (entry.threadId === undefined || typeof entry.threadId === "string") &&
+            (entry.jobId === undefined || typeof entry.jobId === "string") &&
+            (entry.model == null || typeof entry.model === "string") &&
+            (entry.task === undefined || typeof entry.task === "string") &&
+            (entry.resultSummary === undefined || typeof entry.resultSummary === "string") &&
+            (entry.verifyPassed == null || typeof entry.verifyPassed === "boolean") &&
+            (entry.artifacts === undefined || (entry.artifacts &&
+              typeof entry.artifacts === "object" && !Array.isArray(entry.artifacts) &&
+              [entry.artifacts.diff, entry.artifacts.verifyLog, entry.artifacts.codexLog]
+                .every((value) => value == null || typeof value === "string")))
           ) {
             entries.push(entry as TelemetryEntry);
           }
@@ -55,7 +89,7 @@ export class TelemetryStore {
           // Skip malformed or partially written lines.
         }
       }
-      return entries.reverse().sort((a, b) => b.ts - a.ts).slice(0, limit);
+      return entries;
     } catch {
       return [];
     }

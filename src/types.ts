@@ -159,6 +159,9 @@ export interface L0DigestCard {
 export interface JobRecord {
   jobId: string;
   threadId: string;
+  event: "dispatch" | "whip";
+  model: string | null;
+  task: string;
   turnId?: string;
   cwd: string;
   worktreePath?: string;
@@ -187,4 +190,10 @@ export interface TelemetryEntry {
   status: string;
   autoHealCount: number;
   minRemainingPercent: number | null;
+  jobId?: string;
+  model?: string | null;
+  task?: string;
+  resultSummary?: string;
+  verifyPassed?: boolean | null;
+  artifacts?: { diff?: string | null; verifyLog?: string | null; codexLog?: string | null };
 }

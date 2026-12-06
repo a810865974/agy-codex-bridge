@@ -1,10 +1,9 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
 import { z } from "zod/v4";
-import type { CodexEffort } from "../codex-config.js";
 import type { MonitorPayload } from "../mcp-server.js";
 import type { BridgeSettings, DispatchMode } from "../settings.js";
 
-type SettingsPatch = Partial<BridgeSettings> & { codexModel?: string; codexEffort?: CodexEffort };
+type SettingsPatch = Partial<BridgeSettings> & { codexModel?: string; codexEffort?: BridgeSettings["defaultEffort"] };
 
 type Locale = "zh" | "en";
 type StatusKey =
@@ -39,18 +38,18 @@ const MESSAGES = {
     codexModelLabel: "Codex 模型",
     defaultModel: "默认",
     defaultEffortLabel: "推理强度",
-    effortOptions: { low: "低", medium: "中", high: "高", xhigh: "极高" },
+    effortOptions: { auto: "自动", low: "低", medium: "中", high: "高", xhigh: "极高" },
     isolateWorktreeLabel: "Worktree 隔离",
     isolateWorktreeHint: "写任务在独立 Git worktree 中执行",
     isolateWorktreeOn: "已开启",
     isolateWorktreeOff: "已关闭",
     planLabel: "套餐类型",
     creditsLabel: "重置券",
-    jobsTitle: "活动与近期任务",
-    recentRunsTitle: "24 小时运行记录",
+    recentRunsTitle: "运行记录",
     formatQuotaDrop: (pct: string) => `消耗 ${pct}%`,
-    formatRecentRunsCount: (count: string) => `次数 ${count}`,
-    recentRunsAria: "24 小时 Codex 运行记录",
+    runningCount: (count: string) => `运行中 ${count}`,
+    completedCount: (count: string) => `已完成 ${count}`,
+    recentRunsAria: "Codex 运行记录",
     connecting: "正在连接 Codex 监控面板…",
     loading: "正在加载监控面板…",
     refreshing: "正在刷新…",
@@ -77,20 +76,21 @@ const MESSAGES = {
     formatWindowLabel: (label: string) => label,
     formatResetAt: (time: string) => `${time} 重置`,
     formatPacing: (warning: string) => `24 小时消耗预警 · ${warning}`,
-    noJobs: "当前桥接会话暂无任务。",
-    cancel: "取消",
-    cancelJobAria: (jobId: string) => `取消任务 ${jobId}`,
-    threadPrefix: "线程 ",
-    pending: "等待中",
-    verifyNone: "未校验",
-    verifyPassed: "校验通过",
-    verifyFailed: (code: number | null) => `校验失败${code === null ? "" : ` (${code})`}`,
-    formatJobMeta: (round: number, effort: string, sandbox: string, verify: string) =>
-      `第 ${round} 轮 · ${effort} · ${sandbox} · ${verify}`,
+    cancel: "取消任务",
+    close: "关闭详情",
+    running: "运行中",
+    elapsed: (seconds: string) => `已运行 ${seconds}s`,
+    duration: (seconds: string) => `耗时 ${seconds}s`,
+    earlierRun: "早期记录（无任务详情）",
+    detailHint: "点击查看完整详情",
+    detailFields: { model: "模型", effort: "推理强度", sandbox: "沙箱", duration: "耗时", quota: "剩余额度", task: "任务", result: "执行结果" },
+    verifyPassed: "验证通过",
+    verifyFailed: "验证失败",
     jobStatuses: {
       running: "运行中",
       completed: "已完成",
       failed: "失败",
+      timeout: "超时",
       cancelled: "已取消",
       circuit_open: "熔断拦截",
       max_rounds_reached: "已达轮次上限",
@@ -125,18 +125,18 @@ const MESSAGES = {
     codexModelLabel: "Codex model",
     defaultModel: "Default",
     defaultEffortLabel: "Reasoning",
-    effortOptions: { low: "Low", medium: "Medium", high: "High", xhigh: "Extra High" },
+    effortOptions: { auto: "Auto", low: "Low", medium: "Medium", high: "High", xhigh: "Extra High" },
     isolateWorktreeLabel: "Worktree isolation",
     isolateWorktreeHint: "Run write tasks in an isolated Git worktree",
     isolateWorktreeOn: "ON",
     isolateWorktreeOff: "OFF",
     planLabel: "Plan",
     creditsLabel: "Reset credits",
-    jobsTitle: "Active & recent jobs",
-    recentRunsTitle: "24h runs",
+    recentRunsTitle: "Runs",
     formatQuotaDrop: (pct: string) => `Drop ${pct}%`,
-    formatRecentRunsCount: (count: string) => `Runs ${count}`,
-    recentRunsAria: "24h Codex runs",
+    runningCount: (count: string) => `${count} running`,
+    completedCount: (count: string) => `${count} done`,
+    recentRunsAria: "Codex runs",
     connecting: "Connecting to Codex Monitor…",
     loading: "Loading monitor…",
     refreshing: "Refreshing…",
@@ -163,20 +163,21 @@ const MESSAGES = {
     formatWindowLabel: (label: string) => `${label} window`,
     formatResetAt: (time: string) => `Resets ${time}`,
     formatPacing: (warning: string) => `24h pacing alert · ${warning}`,
-    noJobs: "No jobs in this bridge session.",
-    cancel: "Cancel",
-    cancelJobAria: (jobId: string) => `Cancel job ${jobId}`,
-    threadPrefix: "Thread ",
-    pending: "Pending",
-    verifyNone: "Verify —",
+    cancel: "Cancel job",
+    close: "Close details",
+    running: "Running",
+    elapsed: (seconds: string) => `Running ${seconds}s`,
+    duration: (seconds: string) => `Duration ${seconds}s`,
+    earlierRun: "Earlier run (no details)",
+    detailHint: "Click for full details",
+    detailFields: { model: "Model", effort: "Reasoning effort", sandbox: "Sandbox", duration: "Duration", quota: "Quota left", task: "Task", result: "Result" },
     verifyPassed: "Verify passed",
-    verifyFailed: (code: number | null) => `Verify failed${code === null ? "" : ` (${code})`}`,
-    formatJobMeta: (round: number, effort: string, sandbox: string, verify: string) =>
-      `Round ${round} · ${effort} · ${sandbox} · ${verify}`,
+    verifyFailed: "Verify failed",
     jobStatuses: {
       running: "running",
       completed: "completed",
       failed: "failed",
+      timeout: "timed out",
       cancelled: "cancelled",
       circuit_open: "circuit_open",
       max_rounds_reached: "max_rounds_reached",
@@ -188,7 +189,7 @@ const MESSAGES = {
     },
     noRuns: "No runs recorded yet.",
     tableHeaders: ["Time", "Run", "Duration", "Quota"] as const,
-    events: {} as Record<string, string>,
+    events: { dispatch: "Dispatch", whip: "Whip", circuit_open: "Circuit open" } as Record<string, string>,
   },
 } as const;
 
@@ -207,7 +208,6 @@ const isolateWorktreeToggle = document.querySelector<HTMLInputElement>("#isolate
 const tooltip = document.getElementById("ui-tooltip")!;
 const dashboard = document.getElementById("dashboard")!;
 const message = document.getElementById("message")!;
-const jobs = document.getElementById("jobs")!;
 const windows = document.getElementById("windows")!;
 const recentRuns = document.getElementById("recent-runs")!;
 const fileViewResult = z.object({ isError: z.boolean().optional() });
@@ -424,8 +424,8 @@ const codexModelSelect = createCustomSelect(codexModelTrigger, codexModelMenu, "
   void saveSettings({ codexModel: value });
 }, () => t().defaultModel);
 
-const defaultEffortSelect = createCustomSelect(defaultEffortTrigger, defaultEffortMenu, "medium", (value) => {
-  void saveSettings({ codexEffort: value as CodexEffort });
+const defaultEffortSelect = createCustomSelect(defaultEffortTrigger, defaultEffortMenu, "auto", (value) => {
+  void saveSettings({ codexEffort: value as BridgeSettings["defaultEffort"] });
 });
 
 bindTooltip(dispatchModeLabel, () => t().dispatchModes[dispatchModeSelect.value as DispatchMode].hint);
@@ -546,54 +546,168 @@ async function openArtifact(uri: string) {
   }
 }
 
-function setCountPill(id: string, count: number) {
-  const pill = document.getElementById(id)!;
-  pill.hidden = count === 0;
-  pill.textContent = count > 0 ? formatNumber(count) : "";
+type RunningJob = MonitorPayload["runningJobs"][number];
+type HistoryRun = MonitorPayload["telemetry"]["recentRuns"][number];
+type Run = RunningJob | HistoryRun;
+type RunsPage = { items: HistoryRun[]; total: number; completedCount: number; hasMore: boolean };
+
+const RUNS_PAGE_SIZE = 15;
+const briefCard = element("div", undefined, "ui-tooltip run-brief");
+const detailCard = element("section", undefined, "run-detail");
+briefCard.setAttribute("role", "tooltip");
+detailCard.setAttribute("role", "dialog");
+detailCard.setAttribute("aria-labelledby", "run-detail-title");
+briefCard.hidden = detailCard.hidden = true;
+document.body.append(briefCard, detailCard);
+
+let loadedRuns: HistoryRun[] = [];
+let historyTotal = 0;
+let hasMore = false;
+let loadingMore = false;
+let briefAnchor: HTMLTableRowElement | null = null;
+let detailAnchor: HTMLTableRowElement | null = null;
+let runtimeTimer: number | undefined;
+
+function isRunning(run: Run): run is RunningJob {
+  return "startedAt" in run;
 }
 
-function renderJobs(sessionJobs: MonitorPayload["jobs"]) {
-  const strings = t();
-  setCountPill("jobs-count", sessionJobs.length);
-  jobs.replaceChildren();
-  if (sessionJobs.length === 0) {
-    jobs.append(element("p", strings.noJobs, "muted"));
-    return;
+function runEvent(run: Run) {
+  return t().events[run.event] ?? run.event;
+}
+
+function runDuration(run: Run) {
+  const ms = isRunning(run) ? Date.now() - run.startedAt : run.durationMs;
+  return formatNumber(Math.max(0, Math.round(ms / 1000)));
+}
+
+function quotaLeft(run: Run, payload: MonitorPayload) {
+  const quota = isRunning(run) ? payload.quota.windows[0]?.remainingPercent : run.minRemainingPercent;
+  return quota == null ? "\u2014" : `${formatNumber(quota)}%`;
+}
+
+function positionRunCard(card: HTMLElement, anchor: HTMLElement) {
+  const margin = 8;
+  const gap = 6;
+  const row = anchor.getBoundingClientRect();
+  const viewportWidth = document.documentElement.clientWidth;
+  const viewportHeight = document.documentElement.clientHeight;
+  card.style.removeProperty("max-height");
+  const bounds = card.getBoundingClientRect();
+  const below = Math.min(viewportHeight - 2 * margin, viewportHeight - margin - row.bottom - gap);
+  const above = Math.min(viewportHeight - 2 * margin, row.top - gap - margin);
+  const opensUp = bounds.height > below && above > 0 && (card === detailCard || above > below);
+  const available = opensUp ? above : below;
+  if (card === detailCard) {
+    card.style.maxHeight = `${Math.min(bounds.height, Math.max(Math.min(90, viewportHeight - 2 * margin), available))}px`;
   }
-  const list = element("ul", undefined, "job-list");
-  for (const job of sessionJobs) {
-    const item = element("li", undefined, "job");
-    const header = element("div", undefined, "job-header");
-    const badge = element("span", strings.jobStatuses[job.status] ?? job.status, "badge");
-    badge.dataset.state = job.status;
-    header.append(element("code", job.jobId), badge);
+  const height = card.getBoundingClientRect().height;
+  const top = opensUp ? row.top - gap - height : row.bottom + gap;
+  card.style.top = `${Math.max(margin, Math.min(top, viewportHeight - height - margin))}px`;
+  card.style.left = `${Math.max(margin, Math.min(row.left, viewportWidth - bounds.width - margin))}px`;
+}
 
-    if (job.status === "running") {
-      const cancel = element("button", strings.cancel, "compact");
-      cancel.type = "button";
-      cancel.setAttribute("aria-label", strings.cancelJobAria(job.jobId));
-      cancel.dataset.cancelJob = "";
-      cancel.disabled = busy;
-      cancel.onclick = () => void updateMonitor("codex_monitor_cancel_job", { job_id: job.jobId }, "cancelling");
-      header.append(cancel);
-    }
-    const thread = element("p", undefined, "thread muted");
-    thread.append(strings.threadPrefix, element("code", job.threadId || strings.pending));
-    let verify: string = strings.verifyNone;
-    if (job.verify) {
-      verify = job.verify.passed ? strings.verifyPassed : strings.verifyFailed(job.verify.exitCode);
-    }
-    item.append(header, thread, element("p", strings.formatJobMeta(job.round, job.effort, job.sandbox, verify), "muted"));
+function stopRunClock() {
+  window.clearInterval(runtimeTimer);
+  runtimeTimer = undefined;
+}
 
+function showRunRuntime(run: Run, target: HTMLElement, brief: boolean) {
+  stopRunClock();
+  const tick = () => {
+    const seconds = runDuration(run);
+    target.textContent = isRunning(run) ? t().elapsed(seconds) : brief ? t().duration(seconds) : `${seconds}s`;
+  };
+  tick();
+  if (isRunning(run)) runtimeTimer = window.setInterval(tick, 1000);
+}
+
+function hideRunBrief(anchor?: HTMLTableRowElement) {
+  if (!briefAnchor || (anchor && anchor !== briefAnchor)) return;
+  briefAnchor = null;
+  briefCard.hidden = true;
+  stopRunClock();
+}
+
+function showRunBrief(anchor: HTMLTableRowElement, run: Run) {
+  if (detailAnchor || customSelects.some((select) => select.isOpen())) return;
+  briefAnchor = anchor;
+  const runtime = element("div", undefined, "muted");
+  showRunRuntime(run, runtime, true);
+  briefCard.replaceChildren(
+    element("strong", run.model || t().unknown),
+    runtime,
+    element("p", run.task?.trim() || t().earlierRun, "run-snippet"),
+    element("small", t().detailHint, "muted")
+  );
+  briefCard.hidden = false;
+  positionRunCard(briefCard, anchor);
+}
+
+function closeRunDetail(restoreFocus = false) {
+  if (!detailAnchor) return;
+  if (restoreFocus) detailAnchor.querySelector("button")?.focus({ preventScroll: true });
+  detailAnchor = null;
+  detailCard.hidden = true;
+  stopRunClock();
+  scheduleAutoRefresh();
+}
+
+function openRunDetail(anchor: HTMLTableRowElement, run: Run, payload: MonitorPayload) {
+  hideRunBrief();
+  hideTooltip();
+  detailAnchor = anchor;
+  const strings = t();
+  const fields = strings.detailFields;
+  const running = isRunning(run);
+  const status = running ? "running" : run.status;
+  const title = element("h3", runEvent(run));
+  title.id = "run-detail-title";
+  const badge = element("span", strings.jobStatuses[status] ?? status, "badge");
+  badge.dataset.state = status;
+  const close = element("button", "\u00d7", "compact run-detail-close");
+  close.type = "button";
+  close.setAttribute("aria-label", strings.close);
+  close.onclick = () => closeRunDetail(true);
+  const header = element("header", undefined, "run-detail-header");
+  header.append(title, badge, close);
+
+  const metadata = element("dl", undefined, "run-detail-fields");
+  const runtime = element("dd");
+  showRunRuntime(run, runtime, false);
+  for (const [label, value] of [
+    [fields.model, run.model || strings.unknown],
+    [fields.effort, strings.effortOptions[run.effort === "ultra" ? "xhigh" : run.effort]],
+    [fields.sandbox, run.sandbox],
+    [fields.duration, runtime],
+    [fields.quota, quotaLeft(run, payload)],
+  ] as const) {
+    metadata.append(element("dt", label), typeof value === "string" ? element("dd", value) : value);
+  }
+
+  detailCard.replaceChildren(header, metadata);
+  detailCard.append(element("h4", fields.task), element("p", run.task || strings.earlierRun, "run-full-text"));
+  detailCard.append(
+    element("h4", fields.result),
+    element("p", running ? strings.running : run.resultSummary || "\u2014", "run-full-text")
+  );
+
+  if (running) {
+    const cancel = element("button", strings.cancel, "compact");
+    cancel.type = "button";
+    cancel.dataset.cancelJob = "";
+    cancel.disabled = busy;
+    cancel.onclick = () => void updateMonitor("codex_monitor_cancel_job", { job_id: run.jobId }, "cancelling");
+    detailCard.append(cancel);
+  } else {
+    if (run.verifyPassed != null) {
+      detailCard.append(element("p", run.verifyPassed ? strings.verifyPassed : strings.verifyFailed, "muted"));
+    }
     const links = element("div", undefined, "artifact-links");
-    const artifacts = [
-      [strings.artifactLabels.diff, job.artifacts.diff],
-      [strings.artifactLabels.verifyLog, job.artifacts.verifyLog],
-      [strings.artifactLabels.codexLog, job.artifacts.codexLog],
-    ] as const;
-    for (const [label, uri] of artifacts) {
+    for (const key of ["diff", "verifyLog", "codexLog"] as const) {
+      const uri = run.artifacts?.[key];
       if (!uri?.startsWith("file://")) continue;
-      const link = element("a", label);
+      const link = element("a", strings.artifactLabels[key]);
       link.href = uri;
       link.onclick = (event) => {
         event.preventDefault();
@@ -601,30 +715,61 @@ function renderJobs(sessionJobs: MonitorPayload["jobs"]) {
       };
       links.append(link);
     }
-    if (links.childElementCount) item.append(links);
-    list.append(item);
+    if (links.childElementCount) detailCard.append(links);
   }
-  jobs.append(list);
+
+  detailCard.scrollTop = 0;
+  detailCard.hidden = false;
+  positionRunCard(detailCard, anchor);
+  close.focus({ preventScroll: true });
 }
 
-const EFFORT_SHORT: Record<string, string> = {
-  low: "L",
-  medium: "M",
-  high: "H",
-  ultra: "U",
-};
+const EFFORT_SHORT = { low: "L", medium: "M", high: "H", ultra: "XH" } as const;
 
-function renderTelemetry(telemetry: MonitorPayload["telemetry"]) {
+function appendRunRow(body: HTMLTableSectionElement, run: Run, payload: MonitorPayload) {
+  const running = isRunning(run);
+  const row = body.insertRow();
+  row.dataset.runKey = running
+    ? JSON.stringify([run.jobId, run.startedAt])
+    : JSON.stringify([run.jobId, run.threadId, run.ts, run.event, run.status, run.durationMs]);
+  row.insertCell().textContent = formatDate(running ? run.startedAt : run.ts);
+  const button = element("button", runEvent(run), "run-trigger");
+  button.type = "button";
+  button.setAttribute("aria-haspopup", "dialog");
+  if (!running && run.status === "failed") button.classList.add("run-failed");
+  const cell = element("div", undefined, "run-cell");
+  cell.append(button, element("span", EFFORT_SHORT[run.effort], "run-effort"));
+  row.insertCell().append(cell);
+  row.insertCell().textContent = running ? t().running : `${runDuration(run)}s`;
+  row.insertCell().textContent = running ? "\u2014" : quotaLeft(run, payload);
+  row.onclick = () => openRunDetail(row, run, payload);
+  row.onpointerenter = (event) => {
+    if (event.pointerType !== "touch") showRunBrief(row, run);
+  };
+  row.onpointerleave = () => hideRunBrief(row);
+  button.onfocus = () => showRunBrief(row, run);
+  button.onblur = () => hideRunBrief(row);
+}
+
+function renderRuns(payload: MonitorPayload) {
   const strings = t();
+  const { telemetry, runningJobs } = payload;
+  const runningCount = document.getElementById("running-runs-count")!;
+  runningCount.hidden = runningJobs.length === 0;
+  runningCount.textContent = strings.runningCount(formatNumber(runningJobs.length));
+  setText("completed-runs-count", strings.completedCount(formatNumber(telemetry.completedCount)));
   setText("telemetry-drop", strings.formatQuotaDrop(formatNumber(telemetry.rolling24h.percentDrop)));
-  const recentRunsCountPill = document.getElementById("recent-runs-count")!;
-  recentRunsCountPill.hidden = telemetry.recentRuns.length === 0;
-  recentRunsCountPill.textContent = telemetry.recentRuns.length > 0
-    ? strings.formatRecentRunsCount(formatNumber(telemetry.recentRuns.length))
-    : "";
-  recentRuns.replaceChildren();
-  if (telemetry.recentRuns.length === 0) {
-    recentRuns.append(element("p", strings.noRuns, "muted"));
+
+  const scrollTop = recentRuns.scrollTop;
+  const headerBottom = recentRuns.querySelector("thead")?.querySelector("th")?.getBoundingClientRect().bottom ?? 0;
+  const visibleRow = scrollTop > 0
+    ? Array.from(recentRuns.querySelectorAll("tbody tr")).find((row) => row.getBoundingClientRect().bottom > headerBottom)
+    : undefined;
+  const visibleTop = visibleRow?.getBoundingClientRect().top;
+  const visibleKey = (visibleRow as HTMLTableRowElement | undefined)?.dataset.runKey;
+  hideRunBrief();
+  if (!runningJobs.length && !loadedRuns.length) {
+    recentRuns.replaceChildren(element("p", strings.noRuns, "muted"));
     return;
   }
   const table = element("table");
@@ -636,23 +781,98 @@ function renderTelemetry(telemetry: MonitorPayload["telemetry"]) {
     headers.append(th);
   }
   const body = table.createTBody();
-  for (const run of telemetry.recentRuns) {
-    const row = body.insertRow();
-    row.insertCell().textContent = formatDate(run.ts);
-    const details = row.insertCell();
-    const eventLabel = strings.events[run.event] ?? run.event.replace(/_/g, " ");
-    const effortShort = EFFORT_SHORT[run.effort] ?? run.effort.toUpperCase();
-    const cell = element("div", undefined, "run-cell");
-    cell.append(
-      element("span", eventLabel, run.status === "failed" ? "run-event run-failed" : "run-event"),
-      element("span", effortShort, "run-effort")
-    );
-    details.append(cell);
-    row.insertCell().textContent = `${Math.round(run.durationMs / 1000)}s`;
-    row.insertCell().textContent = run.minRemainingPercent === null ? "—" : `${formatNumber(run.minRemainingPercent)}%`;
+  for (const run of runningJobs) appendRunRow(body, run, payload);
+  for (const run of loadedRuns) appendRunRow(body, run, payload);
+  recentRuns.replaceChildren(table);
+  recentRuns.scrollTop = scrollTop;
+  if (visibleKey && visibleTop !== undefined) {
+    const row = Array.from(body.rows).find((row) => row.dataset.runKey === visibleKey);
+    if (row) recentRuns.scrollTop += row.getBoundingClientRect().top - visibleTop;
   }
-  recentRuns.append(table);
 }
+
+function mergeRunHistory(telemetry: MonitorPayload["telemetry"]) {
+  const added = telemetry.totalRuns - historyTotal;
+  const top = telemetry.recentRuns;
+  // JSONL history grows at the head of the sorted list as new runs finish.
+  const overlap = top.length - added;
+  const tail = added >= 0 && overlap >= 0 ? loadedRuns.slice(overlap) : [];
+  loadedRuns = [...top, ...tail];
+  historyTotal = telemetry.totalRuns;
+  hasMore = telemetry.hasMore && loadedRuns.length < historyTotal;
+}
+
+async function readRunsPage(offset: number, limit: number): Promise<RunsPage> {
+  const result = await app.callServerTool({ name: "codex_monitor_load_runs", arguments: { offset, limit } });
+  if (result.isError || !result.structuredContent) throw new Error("Could not load Codex runs.");
+  return result.structuredContent as RunsPage;
+}
+
+async function fillRunHistoryGap(payload: MonitorPayload): Promise<MonitorPayload | null> {
+  const { telemetry } = payload;
+  const added = telemetry.totalRuns - historyTotal;
+  if (!loadedRuns.length || added <= telemetry.recentRuns.length) return payload;
+
+  // Fill the gap before combining a new snapshot with previously loaded pages.
+  const recentRuns = [...telemetry.recentRuns];
+  while (recentRuns.length < added) {
+    const page = await readRunsPage(recentRuns.length, Math.min(50, added - recentRuns.length));
+    if (page.total !== telemetry.totalRuns || !page.items.length) return null;
+    recentRuns.push(...page.items);
+  }
+  return { ...payload, telemetry: { ...telemetry, recentRuns } };
+}
+
+async function loadMoreRuns() {
+  if (!lastPayload || !hasMore || loadingMore || busy || silentRefreshing || detailAnchor ||
+      recentRuns.scrollTop + recentRuns.clientHeight < recentRuns.scrollHeight - 24) return;
+  const payload = lastPayload;
+  let refreshHistory = false;
+  loadingMore = true;
+  try {
+    const page = await readRunsPage(loadedRuns.length, RUNS_PAGE_SIZE);
+    if (lastPayload !== payload) return;
+    if (page.total !== historyTotal) {
+      // A new head shifts every offset. Refresh it before requesting this page again.
+      refreshHistory = true;
+      return;
+    }
+    loadedRuns.push(...page.items);
+    hasMore = page.hasMore;
+    const body = recentRuns.querySelector("tbody");
+    if (body) {
+      for (const run of page.items) appendRunRow(body, run, payload);
+    } else if (!detailAnchor) {
+      renderRuns(payload);
+    }
+  } catch {
+    showStatus("updateRetryError");
+  } finally {
+    loadingMore = false;
+    if (refreshHistory) void runSilentRefresh();
+  }
+}
+
+recentRuns.addEventListener("scroll", () => {
+  hideRunBrief();
+  void loadMoreRuns();
+}, { passive: true });
+
+document.addEventListener("pointerdown", (event) => {
+  if (detailAnchor && event.target instanceof Node && !detailCard.contains(event.target)) closeRunDetail();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && detailAnchor) {
+    event.preventDefault();
+    closeRunDetail(true);
+  }
+});
+function repositionRunCards(event: Event) {
+  if (detailAnchor && event.target !== detailCard) positionRunCard(detailCard, detailAnchor);
+  if (briefAnchor) positionRunCard(briefCard, briefAnchor);
+}
+window.addEventListener("resize", repositionRunCards);
+document.addEventListener("scroll", repositionRunCards, { capture: true, passive: true });
 
 function renderSettingsDetails() {
   const strings = t();
@@ -669,15 +889,14 @@ function renderSettings(payload: MonitorPayload | null) {
   })));
   codexModelSelect.setValue(config?.model ?? "");
   codexModelSelect.setDisabled(busy || !config?.models.length);
-  defaultEffortSelect.setValue(config?.reasoningEffort ?? "medium");
+  defaultEffortSelect.setValue(config?.reasoningEffort ?? "auto");
   isolateWorktreeToggle.checked = settings?.isolateWorktree ?? false;
   renderSettingsDetails();
 }
 
 function renderDashboard(payload: MonitorPayload) {
   renderQuota(payload.quota);
-  renderJobs(payload.jobs);
-  renderTelemetry(payload.telemetry);
+  renderRuns(payload);
   dashboard.hidden = false;
 }
 
@@ -698,7 +917,7 @@ function clearAutoRefresh() {
 function scheduleAutoRefresh() {
   clearAutoRefresh();
   if (!connected || document.hidden) return;
-  const hasRunning = Boolean(lastPayload?.jobs.some((job) => job.status === "running"));
+  const hasRunning = Boolean(lastPayload?.runningJobs.length);
   pollTimer = window.setTimeout(() => void runSilentRefresh(), hasRunning ? ACTIVE_POLL_MS : IDLE_POLL_MS);
 }
 
@@ -708,6 +927,8 @@ async function runSilentRefresh() {
     !connected ||
     document.hidden ||
     busy ||
+    detailAnchor ||
+    loadingMore ||
     customSelects.some((select) => select.isOpen())
   ) {
     scheduleAutoRefresh();
@@ -718,24 +939,29 @@ async function runSilentRefresh() {
   const previousPayload = lastPayload;
   try {
     const result = await app.callServerTool({ name: "codex_monitor_refresh", arguments: { refresh: false } });
+    if (result.isError || !result.structuredContent) return;
+    const payload = await fillRunHistoryGap(result.structuredContent as MonitorPayload);
     if (
       !busy &&
+      !detailAnchor &&
       !customSelects.some((select) => select.isOpen()) &&
       lastPayload === previousPayload &&
-      !result.isError &&
-      result.structuredContent
+      payload
     ) {
-      render(result.structuredContent as MonitorPayload);
+      render(payload);
     }
   } catch {
     // Ignore transient errors during background polling.
   } finally {
     silentRefreshing = false;
     scheduleAutoRefresh();
+    if (recentRuns.scrollTop > 0) void loadMoreRuns();
   }
 }
 
-function render(payload: MonitorPayload) {
+function render(payload: MonitorPayload, syncHistory = true) {
+  closeRunDetail();
+  if (syncHistory) mergeRunHistory(payload.telemetry);
   lastPayload = payload;
   renderSettings(payload);
   renderDashboard(payload);
@@ -743,6 +969,7 @@ function render(payload: MonitorPayload) {
 }
 
 function applyLocale() {
+  closeRunDetail();
   const strings = t();
   document.documentElement.lang = strings.htmlLang;
   document.title = strings.appTitle;
@@ -772,7 +999,6 @@ function applyLocale() {
   renderSettingsDetails();
   setText("plan-label", strings.planLabel);
   setText("credits-label", strings.creditsLabel);
-  setText("jobs-title", strings.jobsTitle);
   setText("recent-runs-title", strings.recentRunsTitle);
   if (lastStatusKey) {
     showStatus(lastStatusKey);
@@ -789,7 +1015,7 @@ function setBusy(value: boolean) {
   codexModelSelect.setDisabled(value || !lastPayload?.codexConfig.models.length);
   defaultEffortSelect.setDisabled(value);
   isolateWorktreeToggle.disabled = value;
-  for (const button of jobs.querySelectorAll<HTMLButtonElement>("[data-cancel-job]")) {
+  for (const button of detailCard.querySelectorAll<HTMLButtonElement>("[data-cancel-job]")) {
     button.disabled = value;
   }
 }
@@ -809,7 +1035,9 @@ async function updateMonitor(name: string, args: Record<string, unknown>, progre
       }
       return;
     }
-    render(result.structuredContent as MonitorPayload);
+    const payload = result.structuredContent as MonitorPayload;
+    const withHistory = await fillRunHistoryGap(payload).catch(() => null);
+    render(withHistory ?? payload, withHistory !== null);
     if (progressKey === "savingSettings") {
       showStatus("settingsSaved");
     } else {

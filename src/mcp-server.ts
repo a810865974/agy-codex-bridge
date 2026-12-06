@@ -9,7 +9,7 @@ import { discoverCodexBinary } from "./binary-discovery.js";
 import { CodexConfigStore, type CodexEffort } from "./codex-config.js";
 import { CodexRpcClient, type CodexModel } from "./codex-rpc.js";
 import { QuotaGuard, YELLOW_WORKTREE_BLOCK_REASON } from "./quota-guard.js";
-import { SettingsStore } from "./settings.js";
+import { SettingsStore, type DefaultEffortSetting } from "./settings.js";
 import { TelemetryStore } from "./telemetry.js";
 import type {
   DispatchInput,
@@ -18,6 +18,7 @@ import type {
   JobRecord,
   L0DigestCard,
   SandboxMode,
+  TelemetryEntry,
   WhipInput,
 } from "./types.js";
 import {
@@ -68,7 +69,7 @@ server.registerResource(
   }
 );
 
-function monitorArtifactUri(filePath: string | undefined): string | null {
+function monitorArtifactUri(filePath: string | null | undefined): string | null {
   if (!filePath) return null;
   const uri = pathToFileURL(filePath).href;
   return uri.length <= 4096 ? uri : null;
@@ -102,11 +103,35 @@ function toEffortLevel(effort: CodexEffort | null): EffortLevel {
   return effort === "xhigh" ? "ultra" : effort ?? "medium";
 }
 
+function currentEffort(preference: DefaultEffortSetting, liveEffort: CodexEffort | null): DefaultEffortSetting {
+  return preference === "auto" ? "auto" : liveEffort ?? preference;
+}
+
+function monitorRunsPage(offset?: number, limit?: number) {
+  const page = telemetry.getEntriesPage(offset, limit);
+  return {
+    ...page,
+    items: page.items.map((entry): TelemetryEntry => ({
+      ...entry,
+      threadId: entry.threadId?.slice(0, 256),
+      status: entry.status.slice(0, 128),
+      task: entry.task?.slice(0, 2000),
+      resultSummary: entry.resultSummary?.slice(0, 2000),
+      artifacts: entry.artifacts && {
+        diff: monitorArtifactUri(entry.artifacts.diff),
+        verifyLog: monitorArtifactUri(entry.artifacts.verifyLog),
+        codexLog: monitorArtifactUri(entry.artifacts.codexLog),
+      },
+    })),
+  };
+}
+
 async function buildMonitorPayload(forceRefresh = false) {
   const [snapshot, models] = await Promise.all([quotaGuard.getSnapshot(forceRefresh), getModels()]);
   const live = codexConfig.read();
   const effectiveModel = live.model ?? models.find((model) => model.isDefault)?.id ?? null;
-  const effectiveEffort = live.reasoningEffort ?? "medium";
+  const settings = settingsStore.get();
+  const effectiveEffort = currentEffort(settings.defaultEffort, live.reasoningEffort);
   const availableModels = live.model !== null && !models.some((model) => model.id === live.model)
     ? [...models, { id: live.model, displayName: live.model, isDefault: false, supportedEfforts: [] }]
     : models;
@@ -116,49 +141,26 @@ async function buildMonitorPayload(forceRefresh = false) {
     rateLimitReachedType: snapshot.rateLimitReachedType?.slice(0, 128) ?? null,
     error: snapshot.error?.slice(0, 512),
   };
-  // Prioritize running jobs and cap the projection. Full logs and diffs stay in files.
-  const sessionJobs = Array.from(jobs.values())
-    .sort((a, b) => Number(b.status === "running") - Number(a.status === "running") ||
-      (b.finishedAt ?? b.startedAt) - (a.finishedAt ?? a.startedAt))
-    .slice(0, 40)
-    .map((job) => {
-      const verify = job.card?.verify;
-      const artifacts = job.card?.artifacts;
-      return {
-        jobId: job.jobId,
-        threadId: job.threadId.slice(0, 256),
-        status: job.status,
-        round: job.round,
-        effort: job.effort,
-        sandbox: job.sandbox,
-        verify: verify ? { passed: verify.passed, exitCode: verify.exitCode } : null,
-        artifacts: {
-          diff: monitorArtifactUri(artifacts?.diffPath),
-          verifyLog: monitorArtifactUri(artifacts?.verifyLogPath),
-          codexLog: monitorArtifactUri(artifacts?.codexLogPath),
-        },
-      };
-    });
+  const runningJobs = Array.from(jobs.values())
+    .filter((job) => job.status === "running")
+    .sort((a, b) => b.startedAt - a.startedAt)
+    .map(({ jobId, threadId, startedAt, event, model, effort, sandbox, round, task }) => ({
+      jobId, threadId: threadId.slice(0, 256), startedAt, event, model, effort, sandbox, round, task,
+    }));
+  const page = monitorRunsPage();
 
   return {
     quota,
     quotaHeader: quotaGuard.formatHeader(quota),
-    settings: settingsStore.get(),
+    settings,
     codexConfig: { model: effectiveModel, reasoningEffort: effectiveEffort, models: availableModels },
-    jobs: sessionJobs,
+    runningJobs,
     telemetry: {
       rolling24h: telemetry.getRollingConsumption(),
-      recentRuns: telemetry.getRecentEntries().map((entry) => ({
-        ts: entry.ts,
-        event: entry.event,
-        threadId: entry.threadId?.slice(0, 256) ?? null,
-        effort: entry.effort,
-        sandbox: entry.sandbox,
-        durationMs: entry.durationMs,
-        status: entry.status.slice(0, 128),
-        autoHealCount: entry.autoHealCount,
-        minRemainingPercent: entry.minRemainingPercent,
-      })),
+      recentRuns: page.items,
+      totalRuns: page.total,
+      completedCount: page.completedCount,
+      hasMore: page.hasMore,
     },
   };
 }
@@ -198,7 +200,7 @@ server.registerTool(
   },
   async (input) => {
     const payload = await buildMonitorPayload(Boolean(input.refresh));
-    const running = payload.jobs.filter((job) => job.status === "running").length;
+    const running = payload.runningJobs.length;
     return {
       content: [{ type: "text", text: `${payload.quotaHeader}\n${running} running · ${payload.telemetry.rolling24h.runCount} runs in 24h` }],
       structuredContent: payload,
@@ -217,14 +219,24 @@ server.registerTool(
 );
 
 server.registerTool(
+  "codex_monitor_load_runs",
+  {
+    description: "Load a page of Codex Monitor run history.",
+    inputSchema: { offset: z.number().int().min(0), limit: z.number().int().min(1).max(50).optional() },
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  async ({ offset, limit }) => ({ content: [], structuredContent: monitorRunsPage(offset, limit) })
+);
+
+server.registerTool(
   "codex_monitor_set_settings",
   {
     description: "Save Codex Monitor settings and return the updated snapshot.",
     inputSchema: {
       dispatchMode: z.enum(["auto", "all_code", "review_only", "off"]).optional(),
-      defaultEffort: z.enum(["auto", "low", "medium", "high"]).optional(),
+      defaultEffort: z.enum(["auto", "low", "medium", "high", "xhigh"]).optional(),
       codexModel: z.string().min(1).optional(),
-      codexEffort: z.enum(["low", "medium", "high", "xhigh"]).optional(),
+      codexEffort: z.enum(["auto", "low", "medium", "high", "xhigh"]).optional(),
       isolateWorktree: z.boolean().optional(),
       autoDispatch: z.boolean().optional(),
     },
@@ -232,9 +244,11 @@ server.registerTool(
   },
   async (input) => {
     const { codexModel, codexEffort, ...settings } = input;
-    if (codexModel !== undefined || codexEffort !== undefined) {
-      codexConfig.update({ model: codexModel, reasoningEffort: codexEffort });
+    const reasoningEffort = codexEffort === "auto" ? undefined : codexEffort;
+    if (codexModel !== undefined || reasoningEffort !== undefined) {
+      codexConfig.update({ model: codexModel, reasoningEffort });
     }
+    if (codexEffort !== undefined) settings.defaultEffort = codexEffort;
     if (Object.keys(settings).length) settingsStore.update(settings);
     return {
       content: [{ type: "text", text: "Settings saved." }],
@@ -288,10 +302,11 @@ server.tool(
   },
   async (input) => {
     const live = codexConfig.read();
+    const preference = currentEffort(settingsStore.get().defaultEffort, live.reasoningEffort);
     const dispatch: DispatchInput = {
       ...input,
       model: input.model ?? live.model ?? undefined,
-      effort: input.effort ?? toEffortLevel(live.reasoningEffort),
+      effort: input.effort ?? (preference === "auto" ? "medium" : toEffortLevel(preference)),
     };
     const worktreeRequested = Boolean(input.worktree);
     const { snapshot, decision } = await quotaGuard.evaluateDispatch(dispatch, countActiveWorktrees());
@@ -301,9 +316,15 @@ server.tool(
     const quotaHeader = quotaGuard.formatHeader(snapshot, decision);
 
     if (!decision.allowed || parallelWorktreeBlocked) {
+      const summary = decision.reason ?? (
+        parallelWorktreeBlocked ? YELLOW_WORKTREE_BLOCK_REASON : "Blocked by quota guard."
+      );
       telemetry.record({
         ts: Date.now(),
         event: "circuit_open",
+        model: dispatch.model ?? cachedModels.find((model) => model.isDefault)?.id ?? null,
+        task: dispatch.task,
+        resultSummary: summary,
         effort: dispatch.effort ?? "medium",
         sandbox: input.sandbox ?? "workspace-write",
         durationMs: 0,
@@ -319,9 +340,7 @@ server.tool(
         threadId: "none",
         durationSec: 0,
         quotaHeader,
-        summary: decision.reason ?? (
-          parallelWorktreeBlocked ? YELLOW_WORKTREE_BLOCK_REASON : "Blocked by quota guard."
-        ),
+        summary,
         changesLabel: "none",
         autoHealCount: 0,
         artifacts: {},
@@ -337,6 +356,9 @@ server.tool(
     const record: JobRecord = {
       jobId,
       threadId: "",
+      event: "dispatch",
+      model: dispatch.model ?? cachedModels.find((model) => model.isDefault)?.id ?? null,
+      task: dispatch.task,
       cwd: baseCwd,
       worktreeRequested,
       round: 1,
@@ -433,16 +455,30 @@ server.tool(
     }
 
     job.round = nextRound;
+    job.event = "whip";
+    job.task = input.feedback;
+    job.startedAt = Date.now();
     job.effort = decision.effectiveEffort;
     job.status = "running";
     job.cancelRequested = false;
     job.turnId = undefined;
     job.finishedAt = undefined;
-    job.promise = executeWhipRound(job, input, quotaHeader, snapshot.windows[0]?.remainingPercent ?? null).finally(() => {
-      if (job.status === "running") job.status = "failed";
-      job.turnId = undefined;
-      job.finishedAt = Date.now();
-    });
+    const minRemainingPercent = snapshot.windows[0]?.remainingPercent ?? null;
+    job.promise = executeWhipRound(job, input, quotaHeader, minRemainingPercent)
+      .catch((error: unknown) => {
+        job.status = job.cancelRequested ? "cancelled" : "failed";
+        recordRun(job, {
+          status: job.status,
+          summary: error instanceof Error ? error.message : String(error),
+          autoHealCount: 0,
+          artifacts: {},
+        }, minRemainingPercent);
+        throw error;
+      })
+      .finally(() => {
+        job.turnId = undefined;
+        job.finishedAt = Date.now();
+      });
     const card = await job.promise;
     return { content: [{ type: "text", text: formatL0Card(card) }] };
   }
@@ -514,12 +550,41 @@ server.tool(
       content: [
         {
           type: "text",
-          text: `${header}\nplan=${snapshot.planType ?? "unknown"} | reset_credits=${snapshot.resetCreditsAvailable} | policy=${s.dispatchMode} | model=${live.model ?? "default"} | effort=${live.reasoningEffort ?? s.defaultEffort} | worktree=${s.isolateWorktree ? "ON" : "OFF"}`,
+          text: `${header}\nplan=${snapshot.planType ?? "unknown"} | reset_credits=${snapshot.resetCreditsAvailable} | policy=${s.dispatchMode} | model=${live.model ?? "default"} | effort=${currentEffort(s.defaultEffort, live.reasoningEffort)} | worktree=${s.isolateWorktree ? "ON" : "OFF"}`,
         },
       ],
     };
   }
 );
+
+function recordRun(
+  job: JobRecord,
+  card: Pick<L0DigestCard, "status" | "summary" | "autoHealCount" | "verify" | "artifacts">,
+  minRemainingPercent: number | null
+) {
+  const ts = Date.now();
+  telemetry.record({
+    ts,
+    event: job.event,
+    jobId: job.jobId,
+    threadId: job.threadId || undefined,
+    model: job.model,
+    task: job.task,
+    effort: job.effort,
+    sandbox: job.sandbox,
+    durationMs: ts - job.startedAt,
+    status: card.status,
+    autoHealCount: card.autoHealCount,
+    minRemainingPercent,
+    resultSummary: card.summary,
+    verifyPassed: card.verify?.passed ?? null,
+    artifacts: {
+      diff: card.artifacts.diffPath ?? null,
+      verifyLog: card.artifacts.verifyLogPath ?? null,
+      codexLog: card.artifacts.codexLogPath ?? null,
+    },
+  });
+}
 
 async function executeDispatchJob(
   record: JobRecord,
@@ -614,17 +679,7 @@ async function executeDispatchJob(
     };
 
     record.card = card;
-    telemetry.record({
-      ts: Date.now(),
-      event: "dispatch",
-      threadId,
-      effort: record.effort,
-      sandbox: record.sandbox,
-      durationMs: Date.now() - startedAt,
-      status: cardStatus,
-      autoHealCount,
-      minRemainingPercent,
-    });
+    recordRun(record, card, minRemainingPercent);
 
     return card;
   } catch (err) {
@@ -647,6 +702,7 @@ async function executeDispatchJob(
       artifacts: {},
     };
     record.card = card;
+    recordRun(record, card, minRemainingPercent);
     return card;
   }
 }
@@ -719,17 +775,7 @@ async function executeWhipRound(
 
   record.status = cardStatus;
   record.card = card;
-  telemetry.record({
-    ts: Date.now(),
-    event: "whip",
-    threadId: record.threadId,
-    effort: record.effort,
-    sandbox: record.sandbox,
-    durationMs: Date.now() - startedAt,
-    status: card.status,
-    autoHealCount,
-    minRemainingPercent,
-  });
+  recordRun(record, card, minRemainingPercent);
   return card;
 }
 

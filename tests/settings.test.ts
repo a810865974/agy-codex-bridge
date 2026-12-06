@@ -32,6 +32,9 @@ test("persists the dispatch mode, effort, and worktree preferences", (t) => {
   assert.deepEqual(store.update(patch), updated);
   assert.deepEqual(new SettingsStore(filePath).get(), updated);
   assert.deepEqual(store.update({ defaultEffort: "medium" }), { ...updated, defaultEffort: "medium" });
+  assert.deepEqual(store.update({ defaultEffort: "xhigh" }), { ...updated, defaultEffort: "xhigh" });
+  assert.deepEqual(new SettingsStore(filePath).get(), { ...updated, defaultEffort: "xhigh" });
+  assert.deepEqual(store.update({ defaultEffort: "auto" }), { ...updated, defaultEffort: "auto" });
 });
 
 test("migrates legacy settings and keeps legacy updates compatible", (t) => {
@@ -50,6 +53,17 @@ test("migrates legacy settings and keeps legacy updates compatible", (t) => {
   assert.deepEqual(new SettingsStore(filePath).get(), disabled);
 });
 
+test("migrates legacy ultra reasoning effort to xhigh", (t) => {
+  const filePath = path.join(tempSettingsDir(t), "settings.json");
+  const store = new SettingsStore(filePath);
+  fs.writeFileSync(filePath, '{"defaultEffort":"ultra"}', "utf8");
+
+  const migrated = { ...defaults, defaultEffort: "xhigh" };
+  assert.deepEqual(store.get(), migrated);
+  assert.deepEqual(store.update({}), migrated);
+  assert.equal(JSON.parse(fs.readFileSync(filePath, "utf8")).defaultEffort, "xhigh");
+});
+
 test("defaults to automatic dispatch when the settings are invalid", (t) => {
   const filePath = path.join(tempSettingsDir(t), "settings.json");
   const store = new SettingsStore(filePath);
@@ -58,7 +72,7 @@ test("defaults to automatic dispatch when the settings are invalid", (t) => {
     "{",
     "null",
     '{"autoDispatch":"false"}',
-    '{"dispatchMode":"manual","defaultEffort":"ultra","isolateWorktree":"true"}',
+    '{"dispatchMode":"manual","defaultEffort":"invalid","isolateWorktree":"true"}',
   ]) {
     fs.writeFileSync(filePath, invalid, "utf8");
     assert.deepEqual(store.get(), defaults);

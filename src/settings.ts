@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 export type DispatchMode = "auto" | "all_code" | "review_only" | "off";
-export type DefaultEffortSetting = "auto" | "low" | "medium" | "high";
+export type DefaultEffortSetting = "auto" | "low" | "medium" | "high" | "xhigh";
 
 export interface BridgeSettings {
   dispatchMode: DispatchMode;
@@ -13,7 +13,9 @@ export interface BridgeSettings {
   autoDispatch: boolean;
 }
 
-function normalizeSettings(settings?: Partial<BridgeSettings> | null): BridgeSettings {
+function normalizeSettings(settings?: (Partial<Omit<BridgeSettings, "defaultEffort">> & {
+  defaultEffort?: DefaultEffortSetting | "ultra";
+}) | null): BridgeSettings {
   const mode = settings?.dispatchMode;
   const effort = settings?.defaultEffort;
   const dispatchMode = mode === "auto" || mode === "all_code" || mode === "review_only" || mode === "off"
@@ -21,7 +23,8 @@ function normalizeSettings(settings?: Partial<BridgeSettings> | null): BridgeSet
     : settings?.autoDispatch === false ? "off" : "auto";
   return {
     dispatchMode,
-    defaultEffort: effort === "low" || effort === "medium" || effort === "high" ? effort : "auto",
+    defaultEffort: effort === "ultra" ? "xhigh"
+      : effort === "low" || effort === "medium" || effort === "high" || effort === "xhigh" ? effort : "auto",
     isolateWorktree: settings?.isolateWorktree === true,
     autoDispatch: dispatchMode !== "off",
   };

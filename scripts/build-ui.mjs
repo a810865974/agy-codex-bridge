@@ -78,7 +78,7 @@ const html = `<!doctype html>
               <label id="default-effort-label" for="default-effort-trigger">推理强度</label>
               <div class="custom-select" data-select="default-effort">
                 <button id="default-effort-trigger" type="button" class="select-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="default-effort-menu">
-                  <span class="select-value">中</span>
+                  <span class="select-value">自动</span>
                 </button>
                 <ul id="default-effort-menu" class="select-menu" role="listbox" aria-labelledby="default-effort-label" hidden></ul>
               </div>
@@ -93,19 +93,13 @@ const html = `<!doctype html>
           </label>
         </div>
       </section>
-      <section class="panel" aria-labelledby="jobs-title">
-        <header class="section-header">
-          <h2 id="jobs-title">活动与近期任务</h2>
-          <span id="jobs-count" class="count-pill" hidden></span>
-        </header>
-        <div id="jobs" class="scroll-box jobs-scroll"></div>
-      </section>
       <section class="panel telemetry" aria-labelledby="recent-runs-title">
         <header class="section-header">
-          <h2 id="recent-runs-title">24 小时运行记录</h2>
+          <h2 id="recent-runs-title">运行记录</h2>
           <div class="header-meta">
+            <span id="running-runs-count" class="count-pill running-pill" hidden></span>
+            <span id="completed-runs-count" class="count-pill"></span>
             <span id="telemetry-drop" class="muted-pill"></span>
-            <span id="recent-runs-count" class="count-pill" hidden></span>
           </div>
         </header>
         <div id="recent-runs" class="scroll-box runs-scroll"></div>
