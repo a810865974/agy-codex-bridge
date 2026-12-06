@@ -83,7 +83,7 @@ h3 { font-size: 12.5px; font-weight: 650; color: var(--color-text-secondary, var
 .toolbar, .section-header, .window-head { justify-content: space-between; }
 .toolbar { margin-bottom: 10px; }
 .toolbar-actions { display: flex; align-items: center; gap: 6px; }
-.header-meta { display: inline-flex; align-items: center; gap: 6px; }
+.header-meta { display: inline-flex; align-items: center; gap: 12px; }
 
 .dashboard { display: grid; gap: 10px; align-items: start; }
 
@@ -111,11 +111,10 @@ h3 { font-size: 12.5px; font-weight: 650; color: var(--color-text-secondary, var
 .facts > div {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 6px;
+  justify-content: center;
+  gap: 10px;
   padding: 8px 10px;
   border-radius: 9px;
-  border: 1px solid var(--color-border-primary, var(--line));
   background: var(--color-background-secondary, var(--surface-subtle));
 }
 
@@ -248,7 +247,7 @@ progress[data-level="low"]::-moz-progress-bar { background: var(--color-text-dan
 #isolate-worktree-toggle:checked::after { transform: translateX(16px); }
 .worktree-setting:has(:disabled) { opacity: .65; cursor: default; }
 
-button, select {
+button, .select-trigger {
   padding: 5px 11px;
   min-height: 31px;
   border-radius: 8px;
@@ -262,21 +261,85 @@ button, select {
 
 button { font-weight: 600; }
 
-select {
-  appearance: none;
+.custom-select { position: relative; width: 100%; }
+
+.select-trigger {
   width: 100%;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  text-align: start;
   padding-inline-end: 28px;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%2364748b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 10px center;
 }
 
-button:hover:enabled, select:hover:enabled {
+.select-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 60;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border-radius: 8px;
+  border: 1px solid var(--color-border-primary, var(--line));
+  background: var(--color-background-primary, var(--surface));
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+.select-menu.open-up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+.select-option {
+  padding: 6px 9px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color .12s ease, color .12s ease;
+}
+
+.select-option:hover, .select-option:focus-visible {
+  background: var(--color-background-secondary, var(--surface-subtle));
+  outline: none;
+}
+
+.select-option[aria-selected="true"] {
+  font-weight: 650;
+  color: var(--color-text-info, var(--accent));
+  background: color-mix(in srgb, var(--color-text-info, var(--accent)) 10%, transparent);
+}
+
+.ui-tooltip {
+  position: fixed;
+  z-index: 1000;
+  pointer-events: none;
+  max-width: min(280px, calc(100vw - 16px));
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border-primary, var(--line));
+  background: var(--color-background-primary, var(--surface));
+  color: var(--color-text-primary, var(--ink));
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+button:hover:enabled, .select-trigger:hover:enabled {
   background-color: var(--color-background-tertiary, var(--track));
 }
-button:disabled, select:disabled { opacity: .6; cursor: default; }
-button:focus-visible, a:focus-visible, select:focus-visible, #isolate-worktree-toggle:focus-visible {
+button:disabled, .select-trigger:disabled { opacity: .6; cursor: default; }
+button:focus-visible, a:focus-visible, .select-trigger:focus-visible, #isolate-worktree-toggle:focus-visible {
   outline: 2px solid var(--color-text-info, var(--accent));
   outline-offset: 2px;
 }
