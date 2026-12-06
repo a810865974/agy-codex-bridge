@@ -557,6 +557,18 @@ server.tool(
   }
 );
 
+async function readPostRunRemainingPercent(fallback: number | null): Promise<number | null> {
+  try {
+    const snap = await quotaGuard.getSnapshot(true);
+    if (snap.level !== "UNKNOWN") {
+      return snap.windows[0]?.remainingPercent ?? fallback;
+    }
+  } catch {
+    // Fall back to pre-run quota if post-run refresh fails.
+  }
+  return fallback;
+}
+
 function recordRun(
   job: JobRecord,
   card: Pick<L0DigestCard, "status" | "summary" | "autoHealCount" | "verify" | "artifacts">,
@@ -679,7 +691,7 @@ async function executeDispatchJob(
     };
 
     record.card = card;
-    recordRun(record, card, minRemainingPercent);
+    recordRun(record, card, await readPostRunRemainingPercent(minRemainingPercent));
 
     return card;
   } catch (err) {
@@ -702,7 +714,7 @@ async function executeDispatchJob(
       artifacts: {},
     };
     record.card = card;
-    recordRun(record, card, minRemainingPercent);
+    recordRun(record, card, await readPostRunRemainingPercent(minRemainingPercent));
     return card;
   }
 }
@@ -775,7 +787,7 @@ async function executeWhipRound(
 
   record.status = cardStatus;
   record.card = card;
-  recordRun(record, card, minRemainingPercent);
+  recordRun(record, card, await readPostRunRemainingPercent(minRemainingPercent));
   return card;
 }
 

@@ -654,6 +654,10 @@ function closeRunDetail(restoreFocus = false) {
 }
 
 function openRunDetail(anchor: HTMLTableRowElement, run: Run, payload: MonitorPayload) {
+  if (detailAnchor === anchor) {
+    closeRunDetail(true);
+    return;
+  }
   hideRunBrief();
   hideTooltip();
   detailAnchor = anchor;
@@ -859,7 +863,14 @@ recentRuns.addEventListener("scroll", () => {
 }, { passive: true });
 
 document.addEventListener("pointerdown", (event) => {
-  if (detailAnchor && event.target instanceof Node && !detailCard.contains(event.target)) closeRunDetail();
+  if (
+    detailAnchor &&
+    event.target instanceof Node &&
+    !detailCard.contains(event.target) &&
+    !detailAnchor.contains(event.target)
+  ) {
+    closeRunDetail();
+  }
 });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && detailAnchor) {
