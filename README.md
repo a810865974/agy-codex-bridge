@@ -70,7 +70,7 @@ npm run install-plugin -- --link-deps
 1. **派活必传 `anchors` 与 `verify_cmd`**：编排层先定位相关文件与行号范围再交给 Codex，减少 Codex 重复扫库消耗；同时传入 `verify_cmd` 由本地零 Token 验证并触发最多 1 轮自动自愈。
 2. **优先信任 L0 摘要卡片**：若 `verify` 通过且 `numstat` 符合预期，直接基于 L0 卡片下结论；仅在需要排查细节时用 `read_file(StartLine, EndLine)` 切片查看 `.codex-runs/` 下的 Diff 或日志。
 3. **遵守 `[quota]` 熔断与异步等待规范**：`YELLOW` 时预期降档与串行化；`RED` 时停止重试写任务并向用户展示重置时间与 `[takeover]` 命令；`async: true` 任务统一用 `codex_status(action="wait")` 阻塞等待，禁止循环轮询 `peek`。
-4. **按复杂度自动派发**。用户明确指定执行方时优先遵循用户指示。简单的 1–2 文件小改、文案、CSS 或配置由 Antigravity 直接完成。对涉及 3 个及以上文件、新功能或模块、重构、复杂逻辑或并发、或需用 `verify_cmd` 校验多个测试用例的中等及复杂任务，先调用零模型 Token 的 `codex_quota`（额度缓存 20 秒）。当 `auto_dispatch=ON` 且熔断状态不为 `RED` 时，定位锚点并附带 `verify_cmd` 调用 `codex_dispatch`。`YELLOW` 时仅派发工作量较大的编码任务，其余由 Antigravity 完成。开关关闭或熔断状态为 `RED` 时也由 Antigravity 直接完成。预计超过 2 分钟的派发任务使用 `async: true`，并通过 `codex_status(action="wait", timeout_sec=150)` 等待。
+4. **按策略自动派发**。用户明确指定执行方式时优先遵循用户指示。自动派发前调用零模型 Token 的 `codex_quota`（额度缓存 20 秒），根据 `policy`、`effort`、`worktree` 和熔断状态执行。熔断状态为 `RED` 时，由 Antigravity 直接处理自动路由的编辑任务。预计超过 2 分钟的派发任务使用 `async: true`，并通过 `codex_status(action="wait", timeout_sec=150)` 等待。
 
 ### 2. 模型可调用工具
 
@@ -79,14 +79,14 @@ npm run install-plugin -- --link-deps
 | `codex_dispatch` | 向本地 Codex 派发编码、重构或评审任务 | `task`（必填）、`cwd`、`anchors`（`[{path, lines?, note?}]`）、`verify_cmd`、`auto_heal`（`0 \| 1`）、`effort`（`low \| medium \| high \| ultra`）、`sandbox`（`read-only \| workspace-write \| full-access`）、`worktree`、`async`、`timeout_sec`、`model` |
 | `codex_whip` | 在已有 Codex 线程上追问或发送返修指令（受最大返修轮次与熔断器限制） | `thread_id`（必填）、`feedback`（必填）、`verify_cmd`、`effort`、`force`、`timeout_sec` |
 | `codex_status` | 阻塞等待、查看快照或取消异步 Codex 任务 | `job_ids`（必填数组）、`action`（`wait \| peek \| cancel`，默认 `wait`）、`timeout_sec` |
-| `codex_quota` | 零模型 Token 读取本地 Codex 额度、重置时间、熔断状态与自动派发开关 | `refresh`（可选布尔值，强制跳过 20s 额度缓存刷新） |
+| `codex_quota` | 零模型 Token 读取本地 Codex 额度、重置时间、熔断状态、派发策略与偏好 | `refresh`（可选布尔值，强制跳过 20s 额度缓存刷新） |
 | `open_codex_monitor` | 打开 Phase 2 **Codex Monitor** 可视化监控面板（同时注册 `aux_pane` 与 `global` 入口） | `refresh`（可选布尔值；支持 `{}` 空参数打开） |
 
 ### 3. UI 专属工具（`visibility: ["app"]`）
 
 - `codex_monitor_refresh`：供监控面板右上角 **刷新** 按钮调用，拉取最新额度、会话任务与 24 小时遥测数据。
 - `codex_monitor_cancel_job`：供监控面板对运行中任务执行 **取消** 操作。
-- `codex_monitor_set_settings` 接收布尔值 `autoDispatch`，保存设置并返回更新后的监控面板数据。
+- `codex_monitor_set_settings` 接收可选的 `dispatchMode`、`defaultEffort`、`isolateWorktree` 和兼容旧版的 `autoDispatch`，保存设置并返回更新后的监控面板数据。
 
 ---
 
@@ -100,7 +100,7 @@ npm run install-plugin -- --link-deps
 插件会调用 `codex_quota`，返回类似如下的精简状态：
 ```text
 [quota] week=99% (reset 12-13 13:04) | guard=GREEN
-plan=plus | reset_credits=0 | auto_dispatch=ON
+plan=plus | reset_credits=0 | policy=auto | effort=auto | worktree=OFF
 ```
 
 ### 场景 2：带锚点与本地校验派发修改任务
@@ -120,7 +120,21 @@ plan=plus | reset_credits=0 | auto_dispatch=ON
 1. 在 Antigravity 侧边栏右上角 **`+`** 菜单或左侧全局导航栏中点击 **Codex Monitor**（或在对话中让 Agent 调用 `open_codex_monitor`）。
 2. 面板默认以**中文**显示，点击右上角 **`EN` / `中文`** 可实时切换语言。
 3. 支持直接查看熔断级别、各窗口剩余额度与重置时间、24 小时消耗趋势、取消运行中任务，以及点击工件链接在侧边栏打开 Diff/日志。
-4. 额度熔断器面板中的 **自动派发 Codex（按复杂度）** 默认开启（`ON`）。切换后会保存设置，重启后仍然生效。
+4. 在 **额度熔断器** 面板中选择派发策略、默认推理强度和默认 Worktree 隔离。设置自动保存，重启后仍然生效。
+
+#### 派发策略
+
+| 模式 | 行为 |
+| :--- | :--- |
+| 智能自动（`auto`，默认） | Antigravity 处理 1–2 个文件的小改、文案、CSS 或配置。Codex 处理涉及 3 个及以上文件、新功能或模块、重构、复杂逻辑或并发，以及需要 `verify_cmd` 验证多个用例的任务。额度为 `YELLOW` 时仅派发工作量较大的编码任务。 |
+| 全编程交给 Codex（`all_code`） | 所有代码和测试的编写与修改都交给 Codex，包括单文件改动。纯问答和非代码文档由 Antigravity 处理。 |
+| 仅只读审查（`review_only`） | Antigravity 直接修改代码，复杂改动完成后自动附带文件锚点交给 Codex 只读审查。 |
+| 关闭自动（仅手动）（`off`） | Antigravity 直接处理，仅在用户明确要求时派发给 Codex。 |
+
+#### 派发偏好
+
+- **默认推理强度**可选自动（`auto`，默认）、低（`low`，省额度）、中（`medium`）或高（`high`）。选择具体档位后，派发时会传入该 `effort`。用户指定的档位优先，额度熔断器仍可降档。
+- **默认 Worktree 隔离**默认关闭。开启后，写入任务会传入 `worktree: true`，在独立 Git worktree 中执行。额度为 `YELLOW` 时，Worktree 任务按串行限制执行。
 
 ---
 
@@ -128,7 +142,7 @@ plan=plus | reset_credits=0 | auto_dispatch=ON
 
 - **`CODEX_BINARY_PATH`**：手动指定 `codex` 可执行文件绝对路径（最高优先级，覆盖自动探测链）。
 - **`CODEX_MONITOR_HTML`**：开发 UI 时可指向自定义的 `monitor.html` 路径，重新打开面板即可热加载。
-- 自动派发设置默认保存到 `~/.gemini/config/codex-bridge-settings.json`，可通过环境变量 `CODEX_BRIDGE_SETTINGS_PATH` 指定其他路径。设置文件缺失或无效时，自动派发默认开启。
+- 派发策略与偏好默认保存到 `~/.gemini/config/codex-bridge-settings.json`，可通过环境变量 `CODEX_BRIDGE_SETTINGS_PATH` 指定其他路径。设置文件缺失或无法读取时，使用智能自动、自动推理强度和关闭 Worktree 隔离。旧版设置中的 `autoDispatch: false` 会映射为关闭自动。
 - **`.codex-worktree.json`**：放在目标项目根目录，启用 `worktree: true` 时可配置需要复用（软链/Junction）的目录（如 `node_modules`），避免每个 worktree 重复安装依赖。
 - **本地遥测文件**：默认记录于 `~/.gemini/config/codex-bridge-telemetry.jsonl`，用于计算 24 小时运行次数与额度消耗速率。
 

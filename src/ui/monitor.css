@@ -131,23 +131,29 @@ dd { font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .window label { font-size: 13px; font-weight: 600; }
 .pacing { margin-top: 10px; font-size: 13px; }
 
-.auto-dispatch {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
+.dispatch-policy {
+  display: grid;
+  gap: 10px;
   margin-top: 12px;
   padding: 10px;
   border-radius: 8px;
   background: var(--color-background-secondary, var(--canvas));
+}
+
+.dispatch-field { display: grid; min-width: 0; gap: 4px; }
+.dispatch-field label, #isolate-worktree-label { font-weight: 600; }
+
+.worktree-setting {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   cursor: pointer;
 }
 
-.auto-dispatch-copy { display: grid; flex: 1 1 10rem; min-width: 0; gap: 2px; }
-#auto-dispatch-label { font-weight: 600; }
-.auto-dispatch-control { display: flex; align-items: center; gap: 6px; }
+#isolate-worktree-label { margin-inline-end: auto; }
 
-#auto-dispatch-toggle {
+#isolate-worktree-toggle {
   width: 18px;
   height: 18px;
   margin: 0;
@@ -155,7 +161,7 @@ dd { font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
   cursor: inherit;
 }
 
-.auto-dispatch:has(:disabled) { cursor: default; }
+.worktree-setting:has(:disabled) { cursor: default; }
 
 progress {
   appearance: none;
@@ -171,7 +177,7 @@ progress::-webkit-progress-bar { background: var(--color-background-tertiary, va
 progress::-webkit-progress-value { background: var(--color-text-info, var(--accent)); border-radius: 999px; }
 progress::-moz-progress-bar { background: var(--color-text-info, var(--accent)); border-radius: 999px; }
 
-button {
+button, select {
   padding: 5px 11px;
   min-height: 32px;
   border-radius: 7px;
@@ -179,13 +185,18 @@ button {
   background: var(--color-background-primary, var(--surface));
   color: inherit;
   font: inherit;
-  font-weight: 600;
   cursor: pointer;
 }
 
+button { font-weight: 600; }
+select { width: 100%; min-width: 0; }
+
 button:hover:enabled { background: var(--color-background-tertiary, var(--track)); }
-button:disabled { opacity: .65; cursor: default; }
-button:focus-visible, a:focus-visible { outline: 2px solid var(--color-text-info, var(--accent)); outline-offset: 2px; }
+button:disabled, select:disabled { opacity: .65; cursor: default; }
+button:focus-visible, a:focus-visible, select:focus-visible, #isolate-worktree-toggle:focus-visible {
+  outline: 2px solid var(--color-text-info, var(--accent));
+  outline-offset: 2px;
+}
 .compact { min-height: 26px; padding: 2px 8px; font-size: 12px; }
 
 #jobs, #recent-runs { margin-top: 8px; }

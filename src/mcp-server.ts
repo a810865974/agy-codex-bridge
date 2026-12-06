@@ -183,7 +183,12 @@ server.registerTool(
   "codex_monitor_set_settings",
   {
     description: "Save Codex Monitor settings and return the updated snapshot.",
-    inputSchema: { autoDispatch: z.boolean() },
+    inputSchema: {
+      dispatchMode: z.enum(["auto", "all_code", "review_only", "off"]).optional(),
+      defaultEffort: z.enum(["auto", "low", "medium", "high"]).optional(),
+      isolateWorktree: z.boolean().optional(),
+      autoDispatch: z.boolean().optional(),
+    },
     _meta: { ui: { visibility: ["app"] } },
   },
   async (input) => {
@@ -447,19 +452,19 @@ server.tool(
 
 server.tool(
   "codex_quota",
-  "Read local Codex rate limits, circuit breaker state, and auto-dispatch setting with zero model tokens.",
+  "Read local Codex rate limits, circuit breaker state, and dispatch policy preferences with zero model tokens.",
   {
     refresh: z.boolean().optional(),
   },
   async (input) => {
     const snapshot = await quotaGuard.getSnapshot(Boolean(input.refresh));
     const header = quotaGuard.formatHeader(snapshot);
-    const autoDispatch = settingsStore.get().autoDispatch ? "ON" : "OFF";
+    const s = settingsStore.get();
     return {
       content: [
         {
           type: "text",
-          text: `${header}\nplan=${snapshot.planType ?? "unknown"} | reset_credits=${snapshot.resetCreditsAvailable} | auto_dispatch=${autoDispatch}`,
+          text: `${header}\nplan=${snapshot.planType ?? "unknown"} | reset_credits=${snapshot.resetCreditsAvailable} | policy=${s.dispatchMode} | effort=${s.defaultEffort} | worktree=${s.isolateWorktree ? "ON" : "OFF"}`,
         },
       ],
     };

@@ -48,16 +48,32 @@ const html = `<!doctype html>
         </dl>
         <div id="windows" class="windows"></div>
         <p id="pacing" class="pacing" hidden></p>
-        <label class="auto-dispatch" for="auto-dispatch-toggle">
-          <span class="auto-dispatch-copy">
-            <span id="auto-dispatch-label">自动派发 Codex（按复杂度）</span>
-            <span id="auto-dispatch-hint" class="muted">中/复杂代码任务自动派给 Codex；简单小改由 Antigravity 直接完成</span>
-          </span>
-          <span class="auto-dispatch-control">
-            <input id="auto-dispatch-toggle" type="checkbox" role="switch" aria-labelledby="auto-dispatch-label" aria-describedby="auto-dispatch-hint" checked>
-            <span id="auto-dispatch-state" class="muted" aria-hidden="true">已开启</span>
-          </span>
-        </label>
+        <div class="dispatch-policy">
+          <div class="dispatch-field">
+            <label id="dispatch-mode-label" for="dispatch-mode-select">派发策略</label>
+            <select id="dispatch-mode-select" aria-describedby="dispatch-mode-hint">
+              <option value="auto">智能自动</option>
+              <option value="all_code">全编程交给 Codex</option>
+              <option value="review_only">仅只读审查</option>
+              <option value="off">关闭自动（仅手动）</option>
+            </select>
+            <p id="dispatch-mode-hint" class="muted" aria-live="polite"></p>
+          </div>
+          <div class="dispatch-field">
+            <label id="default-effort-label" for="default-effort-select">默认推理强度</label>
+            <select id="default-effort-select">
+              <option value="auto">自动</option>
+              <option value="low">低 (省额度)</option>
+              <option value="medium">中</option>
+              <option value="high">高</option>
+            </select>
+          </div>
+          <label class="worktree-setting" for="isolate-worktree-toggle">
+            <span id="isolate-worktree-label">默认 Worktree 隔离</span>
+            <input id="isolate-worktree-toggle" type="checkbox" role="switch" aria-labelledby="isolate-worktree-label">
+            <span id="isolate-worktree-state" class="muted" aria-hidden="true">已关闭</span>
+          </label>
+        </div>
       </section>
       <section class="panel" aria-labelledby="jobs-title">
         <h2 id="jobs-title">活动与近期任务</h2>
