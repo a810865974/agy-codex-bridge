@@ -1,0 +1,323 @@
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import readline from "node:readline";
+import type { EffortLevel, RateLimitsPayload, SandboxMode } from "./types.js";
+
+interface JsonRpcResponse {
+  id?: number;
+  result?: unknown;
+  error?: { code?: number; message?: string; data?: unknown };
+  method?: string;
+  params?: Record<string, unknown>;
+}
+
+interface PendingRequest {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
+export interface TurnExecutionResult {
+  threadId: string;
+  turnId: string;
+  status: "completed" | "interrupted" | "failed";
+  assistantText: string;
+  commandOutputs: string[];
+  errorMessage?: string;
+  rawLog: string;
+}
+
+/**
+ * Persistent JSON-RPC 2.0 client over `codex app-server --stdio`.
+ */
+export class CodexRpcClient {
+  private readonly binaryPath: string;
+  private proc: ChildProcessWithoutNullStreams | null = null;
+  private nextId = 1;
+  private initialized = false;
+  private pending = new Map<number, PendingRequest>();
+  private notificationListeners = new Set<(method: string, params: Record<string, unknown>) => void>();
+
+  constructor(binaryPath: string) {
+    this.binaryPath = binaryPath;
+  }
+
+  /** Spawns `codex app-server --stdio` and completes the initialize handshake. */
+  async ensureInitialized(): Promise<void> {
+    if (this.initialized && this.proc && !this.proc.killed) {
+      return;
+    }
+
+    this.proc = spawn(this.binaryPath, ["app-server", "--stdio"], {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+
+    const rl = readline.createInterface({ input: this.proc.stdout });
+    rl.on("line", (line) => this.handleLine(line));
+
+    this.proc.on("exit", (code) => {
+      this.initialized = false;
+      for (const [id, req] of this.pending.entries()) {
+        clearTimeout(req.timer);
+        req.reject(new Error(`Codex app-server exited unexpectedly (code=${code ?? "null"})`));
+        this.pending.delete(id);
+      }
+    });
+
+    await this.request("initialize", {
+      clientInfo: { name: "agy-codex-bridge", version: "0.1.0" },
+    });
+    this.notify("initialized", {});
+    this.initialized = true;
+  }
+
+  /** Reads account rate limits directly via official RPC (zero model tokens). */
+  async readRateLimits(): Promise<RateLimitsPayload> {
+    await this.ensureInitialized();
+    return (await this.request("account/rateLimits/read", {})) as RateLimitsPayload;
+  }
+
+  /** Starts a new Codex thread configured for non-interactive bridge execution. */
+  async startThread(params: {
+    cwd: string;
+    sandbox: SandboxMode;
+    model?: string;
+  }): Promise<{ threadId: string }> {
+    await this.ensureInitialized();
+    const res = (await this.request("thread/start", {
+      cwd: params.cwd,
+      approvalPolicy: "never",
+      sandbox: mapThreadSandbox(params.sandbox),
+      ...(params.model ? { model: params.model } : {}),
+    })) as { thread: { id: string } };
+
+    return { threadId: res.thread.id };
+  }
+
+  /** Starts a turn on `threadId` and waits for `turn/completed`. */
+  async runTurn(params: {
+    threadId: string;
+    prompt: string;
+    cwd: string;
+    sandbox: SandboxMode;
+    effort: EffortLevel;
+    timeoutSec: number;
+    onTurnStarted?: (turnId: string) => void;
+  }): Promise<TurnExecutionResult> {
+    await this.ensureInitialized();
+
+    let activeTurnId = "";
+    let deltaText = "";
+    const completedMessages: string[] = [];
+    const commandOutputs: string[] = [];
+    const rawLogs: string[] = [];
+
+    return await new Promise<TurnExecutionResult>((resolve, reject) => {
+      let settled = false;
+
+      const cleanup = () => {
+        clearTimeout(timeoutHandle);
+        this.notificationListeners.delete(listener);
+      };
+
+      const timeoutHandle = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (activeTurnId) {
+          void this.interruptTurn(params.threadId, activeTurnId).catch(() => undefined);
+        }
+        resolve({
+          threadId: params.threadId,
+          turnId: activeTurnId,
+          status: "failed",
+          assistantText: completedMessages.join("\n\n") || deltaText,
+          commandOutputs,
+          errorMessage: `Turn timed out after ${params.timeoutSec}s`,
+          rawLog: rawLogs.join("\n"),
+        });
+      }, params.timeoutSec * 1000);
+
+      const listener = (method: string, notif: Record<string, unknown>) => {
+        if (notif.threadId !== params.threadId) return;
+
+        if (method === "item/agentMessage/delta") {
+          if (typeof notif.delta === "string") {
+            deltaText += notif.delta;
+          }
+        } else if (method === "item/commandExecution/outputDelta") {
+          if (typeof notif.delta === "string") {
+            commandOutputs.push(notif.delta);
+            rawLogs.push(notif.delta);
+          }
+        } else if (method === "item/completed") {
+          const item = notif.item as Record<string, unknown> | undefined;
+          if (item?.type === "agentMessage" && typeof item.text === "string") {
+            completedMessages.push(item.text);
+            rawLogs.push(`[assistant] ${item.text}`);
+          } else if (item) {
+            rawLogs.push(`[item:${String(item.type ?? "unknown")}]`);
+          }
+        } else if (method === "turn/completed") {
+          const turn = notif.turn as {
+            id?: string;
+            status?: "completed" | "interrupted" | "failed";
+            error?: { message?: string } | null;
+          } | undefined;
+          if (settled) return;
+          settled = true;
+          cleanup();
+          const finalStatus = turn?.status ?? "completed";
+          resolve({
+            threadId: params.threadId,
+            turnId: turn?.id ?? activeTurnId,
+            status: finalStatus,
+            assistantText: completedMessages.join("\n\n") || deltaText,
+            commandOutputs,
+            errorMessage: turn?.error?.message,
+            rawLog: rawLogs.join("\n"),
+          });
+        }
+      };
+
+      this.notificationListeners.add(listener);
+
+      this.request("turn/start", {
+        threadId: params.threadId,
+        input: [{ type: "text", text: params.prompt, text_elements: [] }],
+        cwd: params.cwd,
+        approvalPolicy: "never",
+        sandboxPolicy: mapTurnSandboxPolicy(params.sandbox, params.cwd),
+        effort: mapEffort(params.effort),
+      })
+        .then((res) => {
+          const turnRes = res as { turn?: { id?: string } };
+          if (turnRes.turn?.id) {
+            activeTurnId = turnRes.turn.id;
+            params.onTurnStarted?.(activeTurnId);
+          }
+        })
+        .catch((err: unknown) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err instanceof Error ? err : new Error(String(err)));
+        });
+    });
+  }
+
+  /** Requests interruption of a running turn. */
+  async interruptTurn(threadId: string, turnId: string): Promise<void> {
+    if (!this.initialized || !this.proc || this.proc.killed) return;
+    await this.request("turn/interrupt", { threadId, turnId }, 5000);
+  }
+
+  /** Terminates the spawned `codex app-server` process cleanly. */
+  close(): void {
+    this.initialized = false;
+    for (const [id, req] of this.pending.entries()) {
+      clearTimeout(req.timer);
+      req.reject(new Error("CodexRpcClient closed"));
+      this.pending.delete(id);
+    }
+    if (!this.proc) return;
+    const pid = this.proc.pid;
+    try {
+      this.proc.stdin.end();
+      this.proc.kill();
+    } catch {
+      // Ignore already-exited errors.
+    }
+    if (process.platform === "win32" && pid) {
+      try {
+        spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+        });
+      } catch {
+        // Ignore if process already exited.
+      }
+    }
+    this.proc = null;
+  }
+
+  private request(method: string, params: Record<string, unknown>, timeoutMs = 15000): Promise<unknown> {
+    if (!this.proc || !this.proc.stdin.writable) {
+      return Promise.reject(new Error("Codex app-server stdin is not writable"));
+    }
+
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`Codex RPC timeout (${timeoutMs}ms) on ${method}`));
+      }, timeoutMs);
+
+      this.pending.set(id, { resolve, reject, timer });
+      const payload = JSON.stringify({ jsonrpc: "2.0", id, method, params });
+      this.proc!.stdin.write(`${payload}\n`);
+    });
+  }
+
+  private notify(method: string, params: Record<string, unknown>): void {
+    if (!this.proc || !this.proc.stdin.writable) return;
+    const payload = JSON.stringify({ jsonrpc: "2.0", method, params });
+    this.proc.stdin.write(`${payload}\n`);
+  }
+
+  private handleLine(line: string): void {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+
+    let msg: JsonRpcResponse;
+    try {
+      msg = JSON.parse(trimmed) as JsonRpcResponse;
+    } catch {
+      return;
+    }
+
+    if (typeof msg.id === "number") {
+      const req = this.pending.get(msg.id);
+      if (!req) return;
+      this.pending.delete(msg.id);
+      clearTimeout(req.timer);
+      if (msg.error) {
+        req.reject(new Error(msg.error.message ?? `RPC error ${msg.error.code ?? "unknown"}`));
+      } else {
+        req.resolve(msg.result);
+      }
+      return;
+    }
+
+    if (msg.method) {
+      const params = msg.params ?? {};
+      for (const listener of this.notificationListeners) {
+        listener(msg.method, params);
+      }
+    }
+  }
+}
+
+function mapThreadSandbox(sandbox: SandboxMode): "read-only" | "workspace-write" | "danger-full-access" {
+  return sandbox === "full-access" ? "danger-full-access" : sandbox;
+}
+
+function mapTurnSandboxPolicy(sandbox: SandboxMode, cwd: string): Record<string, unknown> {
+  if (sandbox === "read-only") {
+    return { type: "readOnly", networkAccess: false };
+  }
+  if (sandbox === "full-access") {
+    return { type: "dangerFullAccess" };
+  }
+  return {
+    type: "workspaceWrite",
+    writableRoots: [cwd],
+    networkAccess: false,
+    excludeTmpdirEnvVar: false,
+    excludeSlashTmp: false,
+  };
+}
+
+function mapEffort(effort: EffortLevel): string {
+  return effort === "ultra" ? "xhigh" : effort;
+}

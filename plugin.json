@@ -1,0 +1,13 @@
+{
+  "name": "agy-codex-bridge",
+  "displayName": "AGY Codex Bridge",
+  "version": "0.1.0",
+  "description": "Token-frugal Antigravity plugin for delegating coding tasks to local OpenAI Codex with L0 digest cards, local verify auto-heal, and zero-token quota circuit breaking.",
+  "license": "MIT",
+  "repository": "https://github.com/a810865974/agy-codex-bridge",
+  "suggestedPrompts": [
+    "Delegate this module refactor to Codex with file anchors and run the unit test verify command",
+    "Check current Codex quota and guard state before dispatching parallel worktree tasks",
+    "Review the latest Codex delta patch and whip feedback on the same thread"
+  ]
+}

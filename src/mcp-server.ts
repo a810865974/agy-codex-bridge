@@ -1,0 +1,736 @@
+import crypto from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import { discoverCodexBinary } from "./binary-discovery.js";
+import { CodexRpcClient } from "./codex-rpc.js";
+import { QuotaGuard, YELLOW_WORKTREE_BLOCK_REASON } from "./quota-guard.js";
+import { TelemetryStore } from "./telemetry.js";
+import type {
+  DispatchInput,
+  EffortLevel,
+  FileAnchor,
+  JobRecord,
+  L0DigestCard,
+  SandboxMode,
+  WhipInput,
+} from "./types.js";
+import {
+  formatL0Card,
+  runVerifyCommand,
+  writeArtifacts,
+} from "./verify-digest.js";
+import {
+  captureGitTree,
+  cleanupWorktree,
+  computeDeltaDiff,
+  prepareWorktree,
+} from "./workspace-runner.js";
+
+const jobs = new Map<string, JobRecord>();
+const threadToJob = new Map<string, JobRecord>();
+
+function countActiveWorktrees(): number {
+  return Array.from(jobs.values()).filter(
+    (job) => job.status === "running" && Boolean(job.worktreePath || job.worktreeRequested)
+  ).length;
+}
+
+const telemetry = new TelemetryStore();
+const binaryPath = discoverCodexBinary();
+const rpcClient = new CodexRpcClient(binaryPath);
+const quotaGuard = new QuotaGuard(rpcClient, telemetry);
+
+const server = new McpServer({
+  name: "agy-codex-bridge",
+  version: "0.1.0",
+});
+
+const MONITOR_APP_URI = "ui://codex-monitor/app.html";
+const MONITOR_MIME_TYPE = "text/html;profile=mcp-app";
+
+server.registerResource(
+  "codex_monitor_app",
+  MONITOR_APP_URI,
+  { mimeType: MONITOR_MIME_TYPE, _meta: { ui: { prefersBorder: false } } },
+  async () => {
+    const htmlPath = process.env.CODEX_MONITOR_HTML ||
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), "monitor.html");
+    const html = await readFile(htmlPath, "utf8");
+    return { contents: [{ uri: MONITOR_APP_URI, mimeType: MONITOR_MIME_TYPE, text: html }] };
+  }
+);
+
+function monitorArtifactUri(filePath: string | undefined): string | null {
+  if (!filePath) return null;
+  const uri = pathToFileURL(filePath).href;
+  return uri.length <= 4096 ? uri : null;
+}
+
+async function buildMonitorPayload(forceRefresh = false) {
+  const snapshot = await quotaGuard.getSnapshot(forceRefresh);
+  const quota = {
+    ...snapshot,
+    planType: snapshot.planType?.slice(0, 128) ?? null,
+    rateLimitReachedType: snapshot.rateLimitReachedType?.slice(0, 128) ?? null,
+    error: snapshot.error?.slice(0, 512),
+  };
+  // Prioritize running jobs and cap the projection. Full logs and diffs stay in files.
+  const sessionJobs = Array.from(jobs.values())
+    .sort((a, b) => Number(b.status === "running") - Number(a.status === "running") ||
+      (b.finishedAt ?? b.startedAt) - (a.finishedAt ?? a.startedAt))
+    .slice(0, 40)
+    .map((job) => {
+      const verify = job.card?.verify;
+      const artifacts = job.card?.artifacts;
+      return {
+        jobId: job.jobId,
+        threadId: job.threadId.slice(0, 256),
+        status: job.status,
+        round: job.round,
+        effort: job.effort,
+        sandbox: job.sandbox,
+        verify: verify ? { passed: verify.passed, exitCode: verify.exitCode } : null,
+        artifacts: {
+          diff: monitorArtifactUri(artifacts?.diffPath),
+          verifyLog: monitorArtifactUri(artifacts?.verifyLogPath),
+          codexLog: monitorArtifactUri(artifacts?.codexLogPath),
+        },
+      };
+    });
+
+  return {
+    quota,
+    quotaHeader: quotaGuard.formatHeader(quota),
+    jobs: sessionJobs,
+    telemetry: {
+      rolling24h: telemetry.getRollingConsumption(),
+      recentRuns: telemetry.getRecentEntries().map((entry) => ({
+        ts: entry.ts,
+        event: entry.event,
+        threadId: entry.threadId?.slice(0, 256) ?? null,
+        effort: entry.effort,
+        sandbox: entry.sandbox,
+        durationMs: entry.durationMs,
+        status: entry.status.slice(0, 128),
+        autoHealCount: entry.autoHealCount,
+        minRemainingPercent: entry.minRemainingPercent,
+      })),
+    },
+  };
+}
+
+export type MonitorPayload = Awaited<ReturnType<typeof buildMonitorPayload>>;
+
+async function cancelJob(job: JobRecord): Promise<void> {
+  job.cancelRequested = true;
+  job.status = "cancelled";
+  if (job.threadId && job.turnId) {
+    await rpcClient.interruptTurn(job.threadId, job.turnId).catch(() => undefined);
+  }
+}
+
+function trackJobTurn(job: JobRecord, turnId: string): void {
+  job.turnId = turnId;
+  if (job.cancelRequested) {
+    void rpcClient.interruptTurn(job.threadId, turnId).catch(() => undefined);
+  }
+}
+
+server.registerTool(
+  "open_codex_monitor",
+  {
+    title: "Codex Monitor",
+    description: "Open the Codex quota, active jobs, and 24h telemetry monitor panel.",
+    inputSchema: { refresh: z.boolean().optional() },
+    _meta: {
+      ui: { resourceUri: MONITOR_APP_URI },
+      "com.google.antigravity/ui": {
+        entrypoints: [
+          { type: "aux_pane", title: "Codex Monitor" },
+          { type: "global", title: "Codex Monitor" },
+        ],
+      },
+    },
+  },
+  async (input) => {
+    const payload = await buildMonitorPayload(Boolean(input.refresh));
+    const running = payload.jobs.filter((job) => job.status === "running").length;
+    return {
+      content: [{ type: "text", text: `${payload.quotaHeader}\n${running} running · ${payload.telemetry.rolling24h.runCount} runs in 24h` }],
+      structuredContent: payload,
+    };
+  }
+);
+
+server.registerTool(
+  "codex_monitor_refresh",
+  {
+    description: "Refresh the Codex Monitor snapshot.",
+    inputSchema: { refresh: z.boolean().optional() },
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  async (input) => ({ content: [], structuredContent: await buildMonitorPayload(Boolean(input.refresh)) })
+);
+
+server.registerTool(
+  "codex_monitor_cancel_job",
+  {
+    description: "Cancel a running Codex job and update the monitor.",
+    inputSchema: { job_id: z.string().min(1) },
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  async (input) => {
+    const job = jobs.get(input.job_id);
+    const running = job?.status === "running";
+    if (running) await cancelJob(job);
+    const message = running ? "Cancellation requested." : "This job is no longer running.";
+    return {
+      content: [{ type: "text", text: message }],
+      structuredContent: await buildMonitorPayload(),
+    };
+  }
+);
+
+server.tool(
+  "codex_dispatch",
+  "Delegate a structured coding or review task to local OpenAI Codex with file anchors, optional local verify auto-heal, and quota circuit breaking.",
+  {
+    task: z.string().min(1),
+    cwd: z.string().optional(),
+    anchors: z
+      .array(
+        z.object({
+          path: z.string(),
+          lines: z.string().optional(),
+          note: z.string().optional(),
+        })
+      )
+      .optional(),
+    verify_cmd: z.string().optional(),
+    auto_heal: z.union([z.literal(0), z.literal(1)]).optional(),
+    effort: z.enum(["low", "medium", "high", "ultra"]).optional(),
+    sandbox: z.enum(["read-only", "workspace-write", "full-access"]).optional(),
+    worktree: z.boolean().optional(),
+    async: z.boolean().optional(),
+    timeout_sec: z.number().int().positive().max(1800).optional(),
+    model: z.string().optional(),
+  },
+  async (input) => {
+    const worktreeRequested = Boolean(input.worktree);
+    const { snapshot, decision } = await quotaGuard.evaluateDispatch(input, countActiveWorktrees());
+    // Keep the YELLOW recheck and job registration in the same synchronous turn.
+    const parallelWorktreeBlocked =
+      decision.level === "YELLOW" && worktreeRequested && countActiveWorktrees() >= 1;
+    const quotaHeader = quotaGuard.formatHeader(snapshot, decision);
+
+    if (!decision.allowed || parallelWorktreeBlocked) {
+      telemetry.record({
+        ts: Date.now(),
+        event: "circuit_open",
+        effort: input.effort ?? "medium",
+        sandbox: input.sandbox ?? "workspace-write",
+        durationMs: 0,
+        status: "circuit_open",
+        autoHealCount: 0,
+        minRemainingPercent: snapshot.windows[0]?.remainingPercent ?? null,
+      });
+
+      const blockedCard = formatL0Card({
+        status: "circuit_open",
+        round: 0,
+        maxRounds: decision.maxWhips,
+        threadId: "none",
+        durationSec: 0,
+        quotaHeader,
+        summary: decision.reason ?? (
+          parallelWorktreeBlocked ? YELLOW_WORKTREE_BLOCK_REASON : "Blocked by quota guard."
+        ),
+        changesLabel: "none",
+        autoHealCount: 0,
+        artifacts: {},
+      });
+      return { content: [{ type: "text", text: blockedCard }] };
+    }
+
+    const baseCwd = path.resolve(input.cwd ?? process.cwd());
+    const jobId = `job_${crypto.randomBytes(4).toString("hex")}`;
+    const sandbox: SandboxMode = input.sandbox ?? "workspace-write";
+    const effort: EffortLevel = decision.effectiveEffort;
+
+    const record: JobRecord = {
+      jobId,
+      threadId: "",
+      cwd: baseCwd,
+      worktreeRequested,
+      round: 1,
+      maxWhips: decision.maxWhips,
+      sandbox,
+      effort,
+      status: "running",
+      startedAt: Date.now(),
+    };
+    jobs.set(jobId, record);
+
+    const execPromise = executeDispatchJob(record, input, baseCwd, quotaHeader, snapshot.windows[0]?.remainingPercent ?? null);
+    record.promise = execPromise;
+
+    if (input.async) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `[codex] status=running | job_id=${jobId}\n${quotaHeader}\nUse codex_status(job_ids=["${jobId}"], action="wait") to collect completion.`,
+          },
+        ],
+      };
+    }
+
+    const card = await execPromise;
+    return { content: [{ type: "text", text: formatL0Card(card) }] };
+  }
+);
+
+server.tool(
+  "codex_whip",
+  "Send review feedback or rework instructions onto an existing Codex thread (bounded by max whip rounds and quota guard).",
+  {
+    thread_id: z.string().min(1),
+    feedback: z.string().min(1),
+    verify_cmd: z.string().optional(),
+    effort: z.enum(["low", "medium", "high", "ultra"]).optional(),
+    force: z.boolean().optional(),
+    timeout_sec: z.number().int().positive().max(1800).optional(),
+  },
+  async (input) => {
+    const job = threadToJob.get(input.thread_id);
+    if (!job) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `[codex] status=failed | thread=${input.thread_id}\nUnknown thread_id in current bridge session. Use \`codex resume ${input.thread_id}\` to take over in terminal.`,
+          },
+        ],
+      };
+    }
+
+    const nextRound = job.round + 1;
+    const whipIndex = nextRound - 1;
+    const { snapshot, decision } = await quotaGuard.evaluateWhip(
+      input,
+      whipIndex,
+      job.maxWhips,
+      job.sandbox
+    );
+    const quotaHeader = quotaGuard.formatHeader(snapshot, decision);
+
+    if (job.finishedAt === undefined) {
+      return { content: [{ type: "text", text: `[codex] status=still_running | thread=${job.threadId}` }] };
+    }
+    if (job.round + 1 !== nextRound) {
+      return { content: [{ type: "text", text: `[codex] status=round_changed | thread=${job.threadId}` }] };
+    }
+
+    if (!decision.allowed) {
+      const status = whipIndex > job.maxWhips ? "max_rounds_reached" : "circuit_open";
+      return {
+        content: [
+          {
+            type: "text",
+            text: formatL0Card({
+              status,
+              round: job.round,
+              maxRounds: job.maxWhips + 1,
+              threadId: job.threadId,
+              durationSec: 0,
+              quotaHeader,
+              summary: decision.reason ?? "Whip blocked.",
+              changesLabel: "none",
+              autoHealCount: 0,
+              artifacts: {},
+              takeoverCommand: `cd "${job.worktreePath ?? job.cwd}" && codex resume ${job.threadId}`,
+            }),
+          },
+        ],
+      };
+    }
+
+    job.round = nextRound;
+    job.effort = decision.effectiveEffort;
+    job.status = "running";
+    job.cancelRequested = false;
+    job.turnId = undefined;
+    job.finishedAt = undefined;
+    job.promise = executeWhipRound(job, input, quotaHeader, snapshot.windows[0]?.remainingPercent ?? null).finally(() => {
+      if (job.status === "running") job.status = "failed";
+      job.turnId = undefined;
+      job.finishedAt = Date.now();
+    });
+    const card = await job.promise;
+    return { content: [{ type: "text", text: formatL0Card(card) }] };
+  }
+);
+
+server.tool(
+  "codex_status",
+  "Wait for, peek at, or cancel async Codex jobs without polling loops.",
+  {
+    job_ids: z.array(z.string()).min(1),
+    action: z.enum(["wait", "peek", "cancel"]).optional(),
+    timeout_sec: z.number().int().positive().max(1800).optional(),
+  },
+  async (input) => {
+    const action = input.action ?? "wait";
+    const outputs: string[] = [];
+
+    for (const id of input.job_ids) {
+      const job = jobs.get(id);
+      if (!job) {
+        outputs.push(`[codex] job_id=${id} | status=not_found`);
+        continue;
+      }
+
+      if (action === "cancel") {
+        await cancelJob(job);
+        outputs.push(`[codex] job_id=${id} | status=cancelled | thread=${job.threadId || "none"}`);
+      } else if (action === "peek") {
+        outputs.push(
+          job.card
+            ? formatL0Card(job.card)
+            : `[codex] job_id=${id} | status=${job.status} | thread=${job.threadId || "pending"}`
+        );
+      } else {
+        if (job.promise) {
+          const card = await Promise.race([
+            job.promise,
+            new Promise<L0DigestCard | null>((resolve) =>
+              setTimeout(() => resolve(null), (input.timeout_sec ?? 600) * 1000)
+            ),
+          ]);
+          if (card) {
+            outputs.push(formatL0Card(card));
+          } else {
+            outputs.push(`[codex] job_id=${id} | status=still_running | thread=${job.threadId}`);
+          }
+        } else if (job.card) {
+          outputs.push(formatL0Card(job.card));
+        }
+      }
+    }
+
+    return { content: [{ type: "text", text: outputs.join("\n---\n") }] };
+  }
+);
+
+server.tool(
+  "codex_quota",
+  "Read local Codex rate limits and circuit breaker state with zero model tokens.",
+  {
+    refresh: z.boolean().optional(),
+  },
+  async (input) => {
+    const snapshot = await quotaGuard.getSnapshot(Boolean(input.refresh));
+    const header = quotaGuard.formatHeader(snapshot);
+    return {
+      content: [
+        {
+          type: "text",
+          text: `${header}\nplan=${snapshot.planType ?? "unknown"} | reset_credits=${snapshot.resetCreditsAvailable}`,
+        },
+      ],
+    };
+  }
+);
+
+async function executeDispatchJob(
+  record: JobRecord,
+  input: DispatchInput,
+  baseCwd: string,
+  quotaHeader: string,
+  minRemainingPercent: number | null
+): Promise<L0DigestCard> {
+  const startedAt = Date.now();
+  let workCwd = baseCwd;
+
+  try {
+    if (input.worktree) {
+      workCwd = prepareWorktree(baseCwd, record.jobId);
+      record.worktreePath = workCwd;
+    }
+
+    const { threadId } = await rpcClient.startThread({
+      cwd: workCwd,
+      sandbox: record.sandbox,
+      model: input.model,
+    });
+    record.threadId = threadId;
+    threadToJob.set(threadId, record);
+    if (record.cancelRequested) throw new Error("Job cancelled before the turn started.");
+
+    const prevTree = captureGitTree(
+      workCwd,
+      path.join(workCwd, ".codex-runs", record.jobId, "tree0.idx")
+    );
+
+    const prompt = buildAnchoredPrompt(input.task, input.anchors, input.verify_cmd);
+    const turnResult = await rpcClient.runTurn({
+      threadId,
+      prompt,
+      cwd: workCwd,
+      sandbox: record.sandbox,
+      effort: record.effort,
+      timeoutSec: input.timeout_sec ?? 300,
+      onTurnStarted: (turnId) => trackJobTurn(record, turnId),
+    });
+    record.turnId = undefined;
+
+    const { verifyResult, autoHealCount, extraLog } = await runVerifyWithAutoHeal({
+      record,
+      verifyCmd: input.verify_cmd,
+      autoHeal: input.auto_heal ?? 1,
+      cwd: workCwd,
+      timeoutSec: input.timeout_sec ?? 300,
+    });
+
+    const currTree = captureGitTree(
+      workCwd,
+      path.join(workCwd, ".codex-runs", record.jobId, "tree1.idx")
+    );
+    if (currTree) {
+      record.lastTreeHash = currTree;
+    }
+
+    const delta =
+      prevTree && currTree ? computeDeltaDiff(workCwd, prevTree, currTree) : undefined;
+
+    const artifacts = writeArtifacts(workCwd, threadId, record.round, {
+      patchText: delta?.patchText,
+      verifyLog: verifyResult?.fullOutput,
+      codexLog: [turnResult.rawLog, extraLog].filter(Boolean).join("\n\n"),
+    });
+
+    const durationSec = Math.round((Date.now() - startedAt) / 1000);
+    const cardStatus = record.cancelRequested ? "cancelled" : turnResult.status === "completed" ? "completed" : "failed";
+
+    record.status = cardStatus;
+    record.finishedAt = Date.now();
+
+    const card: L0DigestCard = {
+      status: cardStatus,
+      round: record.round,
+      maxRounds: record.maxWhips + 1,
+      threadId,
+      durationSec,
+      quotaHeader,
+      summary: turnResult.assistantText || turnResult.errorMessage || "Done.",
+      changesLabel: "round0->round1",
+      changes: delta,
+      verify: verifyResult,
+      autoHealCount,
+      artifacts,
+      takeoverCommand:
+        cardStatus !== "completed" || (verifyResult && !verifyResult.passed)
+          ? `cd "${workCwd}" && codex resume ${threadId}`
+          : undefined,
+    };
+
+    record.card = card;
+    telemetry.record({
+      ts: Date.now(),
+      event: "dispatch",
+      threadId,
+      effort: record.effort,
+      sandbox: record.sandbox,
+      durationMs: Date.now() - startedAt,
+      status: cardStatus,
+      autoHealCount,
+      minRemainingPercent,
+    });
+
+    return card;
+  } catch (err) {
+    record.status = record.cancelRequested ? "cancelled" : "failed";
+    record.turnId = undefined;
+    record.finishedAt = Date.now();
+    if (record.worktreePath) {
+      cleanupWorktree(baseCwd, record.worktreePath);
+    }
+    const card: L0DigestCard = {
+      status: record.status,
+      round: record.round,
+      maxRounds: record.maxWhips + 1,
+      threadId: record.threadId || "none",
+      durationSec: Math.round((Date.now() - startedAt) / 1000),
+      quotaHeader,
+      summary: err instanceof Error ? err.message : String(err),
+      changesLabel: "none",
+      autoHealCount: 0,
+      artifacts: {},
+    };
+    record.card = card;
+    return card;
+  }
+}
+
+async function executeWhipRound(
+  record: JobRecord,
+  input: WhipInput,
+  quotaHeader: string,
+  minRemainingPercent: number | null
+): Promise<L0DigestCard> {
+  const startedAt = Date.now();
+  const workCwd = record.worktreePath ?? record.cwd;
+  const prevTree = record.lastTreeHash ?? null;
+
+  const turnResult = await rpcClient.runTurn({
+    threadId: record.threadId,
+    prompt: input.feedback,
+    cwd: workCwd,
+    sandbox: record.sandbox,
+    effort: record.effort,
+    timeoutSec: input.timeout_sec ?? 300,
+    onTurnStarted: (turnId) => trackJobTurn(record, turnId),
+  });
+  record.turnId = undefined;
+
+  const { verifyResult, autoHealCount, extraLog } = await runVerifyWithAutoHeal({
+    record,
+    verifyCmd: input.verify_cmd,
+    autoHeal: 1,
+    cwd: workCwd,
+    timeoutSec: input.timeout_sec ?? 300,
+  });
+
+  const currTree = captureGitTree(
+    workCwd,
+    path.join(workCwd, ".codex-runs", record.jobId, `tree${record.round}.idx`)
+  );
+  if (currTree) {
+    record.lastTreeHash = currTree;
+  }
+
+  const delta =
+    prevTree && currTree ? computeDeltaDiff(workCwd, prevTree, currTree) : undefined;
+
+  const artifacts = writeArtifacts(workCwd, record.threadId, record.round, {
+    patchText: delta?.patchText,
+    verifyLog: verifyResult?.fullOutput,
+    codexLog: [turnResult.rawLog, extraLog].filter(Boolean).join("\n\n"),
+  });
+
+  const cardStatus = record.cancelRequested ? "cancelled" : turnResult.status === "completed" ? "completed" : "failed";
+  const card: L0DigestCard = {
+    status: cardStatus,
+    round: record.round,
+    maxRounds: record.maxWhips + 1,
+    threadId: record.threadId,
+    durationSec: Math.round((Date.now() - startedAt) / 1000),
+    quotaHeader,
+    summary: turnResult.assistantText || turnResult.errorMessage || "Done.",
+    changesLabel: `delta round${record.round - 1}->round${record.round}`,
+    changes: delta,
+    verify: verifyResult,
+    autoHealCount,
+    artifacts,
+    takeoverCommand:
+      cardStatus !== "completed" || (verifyResult && !verifyResult.passed)
+        ? `cd "${workCwd}" && codex resume ${record.threadId}`
+        : undefined,
+  };
+
+  record.status = cardStatus;
+  record.card = card;
+  telemetry.record({
+    ts: Date.now(),
+    event: "whip",
+    threadId: record.threadId,
+    effort: record.effort,
+    sandbox: record.sandbox,
+    durationMs: Date.now() - startedAt,
+    status: card.status,
+    autoHealCount,
+    minRemainingPercent,
+  });
+  return card;
+}
+
+async function runVerifyWithAutoHeal(args: {
+  record: JobRecord;
+  verifyCmd?: string;
+  autoHeal: 0 | 1;
+  cwd: string;
+  timeoutSec: number;
+}): Promise<{
+  verifyResult?: Awaited<ReturnType<typeof runVerifyCommand>>;
+  autoHealCount: number;
+  extraLog: string;
+}> {
+  const { record } = args;
+  if (!args.verifyCmd || record.cancelRequested) {
+    return { autoHealCount: 0, extraLog: "" };
+  }
+
+  let verifyResult = await runVerifyCommand(args.verifyCmd, args.cwd);
+  let autoHealCount = 0;
+  let extraLog = "";
+
+  if (!verifyResult.passed && args.autoHeal === 1 && record.sandbox !== "read-only" && !record.cancelRequested) {
+    const firstHash = verifyResult.errorHash;
+    const healPrompt = [
+      `Verification command \`${args.verifyCmd}\` failed (exit ${verifyResult.exitCode}).`,
+      "Fix the failure directly and keep changes minimal:",
+      verifyResult.excerpt,
+    ].join("\n\n");
+
+    const healTurn = await rpcClient.runTurn({
+      threadId: record.threadId,
+      prompt: healPrompt,
+      cwd: args.cwd,
+      sandbox: record.sandbox,
+      effort: record.effort,
+      timeoutSec: args.timeoutSec,
+      onTurnStarted: (turnId) => trackJobTurn(record, turnId),
+    });
+    record.turnId = undefined;
+    autoHealCount = 1;
+    extraLog = `[auto_heal_1]\n${healTurn.rawLog}`;
+    if (record.cancelRequested) return { verifyResult, autoHealCount, extraLog };
+
+    const secondVerify = await runVerifyCommand(args.verifyCmd, args.cwd);
+    if (secondVerify.errorHash && secondVerify.errorHash === firstHash) {
+      extraLog += "\n[auto_heal_dedup] identical failure hash detected; stopping auto-heal.";
+    }
+    verifyResult = secondVerify;
+  }
+
+  return { verifyResult, autoHealCount, extraLog };
+}
+
+function buildAnchoredPrompt(task: string, anchors?: FileAnchor[], verifyCmd?: string): string {
+  const parts = [task];
+  if (anchors && anchors.length > 0) {
+    const anchorLines = anchors.map(
+      (a) => `- ${a.path}${a.lines ? `#L${a.lines}` : ""}${a.note ? `: ${a.note}` : ""}`
+    );
+    parts.push("Target file anchors (read these directly instead of rescanning the repo):", ...anchorLines);
+  }
+  if (verifyCmd) {
+    parts.push(`Acceptance check: \`${verifyCmd}\` (will be executed automatically after your edits).`);
+  }
+  return parts.join("\n\n");
+}
+
+function shutdown(): void {
+  rpcClient.close();
+  process.exit(0);
+}
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
+
+const transport = new StdioServerTransport();
+await server.connect(transport);

@@ -1,0 +1,462 @@
+import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
+import { z } from "zod/v4";
+import type { MonitorPayload } from "../mcp-server.js";
+
+type Locale = "zh" | "en";
+type StatusKey =
+  | "connecting"
+  | "loading"
+  | "refreshing"
+  | "cancelling"
+  | "connectError"
+  | "loadError"
+  | "updateError"
+  | "updateRetryError"
+  | "fileViewerUnavailable"
+  | "artifactOpenError";
+
+const MESSAGES = {
+  zh: {
+    htmlLang: "zh-CN",
+    appTitle: "Codex 监控面板",
+    langToggle: "EN",
+    langToggleAria: "Switch to English",
+    refresh: "刷新",
+    quotaTitle: "额度熔断器",
+    planLabel: "套餐类型",
+    creditsLabel: "重置券",
+    jobsTitle: "活动与近期任务",
+    telemetryTitle: "24 小时遥测",
+    runsLabel: "运行次数",
+    dropLabel: "额度消耗",
+    recentRunsTitle: "近期运行记录",
+    recentRunsAria: "近期 Codex 运行记录",
+    connecting: "正在连接 Codex 监控面板…",
+    loading: "正在加载监控面板…",
+    refreshing: "正在刷新…",
+    cancelling: "正在取消任务…",
+    connectError: "无法连接到 MCP Apps 宿主。",
+    loadError: "无法加载监控面板，请点击“刷新”重试。",
+    updateError: "无法更新监控面板。",
+    updateRetryError: "无法更新监控面板，请重试。",
+    fileViewerUnavailable: "当前视图不支持打开文件预览。",
+    artifactOpenError: "无法打开该工件文件。",
+    unknown: "未知",
+    quotaUnavailable: "当前无法获取额度信息。",
+    noWindows: "未返回速率限制窗口。",
+    resetUnavailable: "重置时间不可用",
+    windowLabels: { week: "周额度", "5h": "5 小时" } as Record<string, string>,
+    guardLabels: {
+      GREEN: "GREEN 正常",
+      YELLOW: "YELLOW 降档",
+      RED: "RED 熔断",
+      UNKNOWN: "UNKNOWN 未知",
+    } as Record<string, string>,
+    formatWindowLabel: (label: string, remaining: string) => `${label} · 剩余 ${remaining}%`,
+    formatResetAt: (time: string) => `${time} 重置`,
+    formatPacing: (warning: string) => `24 小时消耗预警 · ${warning}`,
+    noJobs: "当前桥接会话暂无任务。",
+    cancel: "取消",
+    cancelJobAria: (jobId: string) => `取消任务 ${jobId}`,
+    threadPrefix: "线程 ",
+    pending: "等待中",
+    verifyNone: "未校验",
+    verifyPassed: "校验通过",
+    verifyFailed: (code: number | null) => `校验失败${code === null ? "" : ` (${code})`}`,
+    formatJobMeta: (round: number, effort: string, sandbox: string, verify: string) =>
+      `第 ${round} 轮 · ${effort} · ${sandbox} · ${verify}`,
+    jobStatuses: {
+      running: "运行中",
+      completed: "已完成",
+      failed: "失败",
+      cancelled: "已取消",
+      circuit_open: "熔断拦截",
+      max_rounds_reached: "已达轮次上限",
+    } as Record<string, string>,
+    artifactLabels: {
+      diff: "差异 Diff",
+      verifyLog: "验证日志",
+      codexLog: "Codex 日志",
+    },
+    noRuns: "暂无运行记录。",
+    tableHeaders: ["时间", "事件", "耗时", "剩余额度"] as const,
+    events: {
+      dispatch: "派发任务",
+      whip: "追问返修",
+      circuit_open: "熔断拦截",
+    } as Record<string, string>,
+  },
+  en: {
+    htmlLang: "en",
+    appTitle: "Codex Monitor",
+    langToggle: "中文",
+    langToggleAria: "切换到中文",
+    refresh: "Refresh",
+    quotaTitle: "Quota Guard",
+    planLabel: "Plan",
+    creditsLabel: "Reset credits",
+    jobsTitle: "Active & recent jobs",
+    telemetryTitle: "24h telemetry",
+    runsLabel: "Runs",
+    dropLabel: "Quota drop",
+    recentRunsTitle: "Recent runs",
+    recentRunsAria: "Recent Codex runs",
+    connecting: "Connecting to Codex Monitor…",
+    loading: "Loading monitor…",
+    refreshing: "Refreshing…",
+    cancelling: "Cancelling job…",
+    connectError: "Could not connect to the MCP Apps host.",
+    loadError: "Could not load the monitor. Try Refresh.",
+    updateError: "Could not update the monitor.",
+    updateRetryError: "Could not update the monitor. Try again.",
+    fileViewerUnavailable: "The file viewer is unavailable in this view.",
+    artifactOpenError: "Could not open the artifact.",
+    unknown: "Unknown",
+    quotaUnavailable: "Quota is currently unavailable.",
+    noWindows: "No rate-limit windows reported.",
+    resetUnavailable: "Reset time unavailable",
+    windowLabels: {} as Record<string, string>,
+    guardLabels: {
+      GREEN: "GREEN",
+      YELLOW: "YELLOW",
+      RED: "RED",
+      UNKNOWN: "UNKNOWN",
+    } as Record<string, string>,
+    formatWindowLabel: (label: string, remaining: string) => `${label} window · ${remaining}% remaining`,
+    formatResetAt: (time: string) => `Resets ${time}`,
+    formatPacing: (warning: string) => `24h pacing alert · ${warning}`,
+    noJobs: "No jobs in this bridge session.",
+    cancel: "Cancel",
+    cancelJobAria: (jobId: string) => `Cancel job ${jobId}`,
+    threadPrefix: "Thread ",
+    pending: "Pending",
+    verifyNone: "Verify —",
+    verifyPassed: "Verify passed",
+    verifyFailed: (code: number | null) => `Verify failed${code === null ? "" : ` (${code})`}`,
+    formatJobMeta: (round: number, effort: string, sandbox: string, verify: string) =>
+      `Round ${round} · ${effort} · ${sandbox} · ${verify}`,
+    jobStatuses: {
+      running: "running",
+      completed: "completed",
+      failed: "failed",
+      cancelled: "cancelled",
+      circuit_open: "circuit_open",
+      max_rounds_reached: "max_rounds_reached",
+    } as Record<string, string>,
+    artifactLabels: {
+      diff: "Diff",
+      verifyLog: "Verify log",
+      codexLog: "Codex log",
+    },
+    noRuns: "No runs recorded yet.",
+    tableHeaders: ["Time", "Run", "Duration", "Quota left"] as const,
+    events: {} as Record<string, string>,
+  },
+} as const;
+
+const app = new App({ name: "Codex Monitor", version: "1.0.0" });
+const refresh = document.querySelector<HTMLButtonElement>("#refresh")!;
+const langToggle = document.querySelector<HTMLButtonElement>("#lang-toggle")!;
+const dashboard = document.getElementById("dashboard")!;
+const message = document.getElementById("message")!;
+const jobs = document.getElementById("jobs")!;
+const windows = document.getElementById("windows")!;
+const recentRuns = document.getElementById("recent-runs")!;
+const fileViewResult = z.object({ isError: z.boolean().optional() });
+
+const dateFormatters: Record<Locale, Intl.DateTimeFormat> = {
+  zh: new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }),
+  en: new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" }),
+};
+const numberFormatters: Record<Locale, Intl.NumberFormat> = {
+  zh: new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 }),
+  en: new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 }),
+};
+
+let currentLang: Locale = "zh";
+let busy = false;
+let lastPayload: MonitorPayload | null = null;
+let lastStatusKey: StatusKey | null = "connecting";
+
+function t() {
+  return MESSAGES[currentLang];
+}
+
+function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function setText(id: string, text: string) {
+  document.getElementById(id)!.textContent = text;
+}
+
+function showMessage(text: string, key: StatusKey | null = null) {
+  lastStatusKey = key;
+  message.textContent = text;
+}
+
+function showStatus(key: StatusKey) {
+  showMessage(t()[key], key);
+}
+
+function formatDate(ms: number) {
+  const date = new Date(ms);
+  return Number.isFinite(date.getTime()) ? dateFormatters[currentLang].format(date) : t().unknown;
+}
+
+function formatNumber(value: number) {
+  return numberFormatters[currentLang].format(value);
+}
+
+function renderQuota(quota: MonitorPayload["quota"]) {
+  const strings = t();
+  const guard = document.getElementById("guard")!;
+  guard.textContent = strings.guardLabels[quota.level] ?? quota.level;
+  guard.dataset.state = quota.level.toLowerCase();
+  setText("plan", quota.planType ?? strings.unknown);
+  setText("credits", quota.level === "UNKNOWN" ? "—" : formatNumber(quota.resetCreditsAvailable));
+  windows.replaceChildren();
+
+  for (const window of quota.windows) {
+    const remaining = formatNumber(window.remainingPercent);
+    const windowName = strings.windowLabels[window.label] ?? window.label;
+    const label = element("label", strings.formatWindowLabel(windowName, remaining));
+    const progress = element("progress");
+    progress.id = `quota-${window.slot}`;
+    progress.max = 100;
+    progress.value = Math.min(100, Math.max(0, window.remainingPercent));
+    label.htmlFor = progress.id;
+
+    const row = element("div", undefined, "window");
+    const reset = window.resetsAt > 0
+      ? strings.formatResetAt(formatDate(window.resetsAt * 1000))
+      : strings.resetUnavailable;
+    row.append(label, progress, element("p", reset, "muted"));
+    windows.append(row);
+  }
+  if (quota.windows.length === 0) {
+    const text = quota.level === "UNKNOWN" ? strings.quotaUnavailable : strings.noWindows;
+    windows.append(element("p", text, "muted"));
+  }
+  const pacing = document.getElementById("pacing")!;
+  pacing.hidden = !quota.pacingWarning;
+  pacing.textContent = quota.pacingWarning ? strings.formatPacing(quota.pacingWarning) : "";
+}
+
+async function openArtifact(uri: string) {
+  try {
+    const request = {
+      method: "com.google.antigravity/toggle-aux-pane",
+      params: { tabType: "fileView", uri },
+    };
+    const host = app as App & {
+      request(input: typeof request, schema: typeof fileViewResult): Promise<z.infer<typeof fileViewResult>>;
+    };
+    const result = await host.request(request, fileViewResult);
+    if (result.isError) showStatus("fileViewerUnavailable");
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === -32601) {
+      showStatus("fileViewerUnavailable");
+      return;
+    }
+    showStatus("artifactOpenError");
+  }
+}
+
+function renderJobs(sessionJobs: MonitorPayload["jobs"]) {
+  const strings = t();
+  jobs.replaceChildren();
+  if (sessionJobs.length === 0) {
+    jobs.append(element("p", strings.noJobs, "muted"));
+    return;
+  }
+  const list = element("ul", undefined, "job-list");
+  for (const job of sessionJobs) {
+    const item = element("li", undefined, "job");
+    const header = element("div", undefined, "job-header");
+    const badge = element("span", strings.jobStatuses[job.status] ?? job.status, "badge");
+    badge.dataset.state = job.status;
+    header.append(element("code", job.jobId), badge);
+
+    if (job.status === "running") {
+      const cancel = element("button", strings.cancel, "compact");
+      cancel.type = "button";
+      cancel.setAttribute("aria-label", strings.cancelJobAria(job.jobId));
+      cancel.dataset.cancelJob = "";
+      cancel.disabled = busy;
+      cancel.onclick = () => void updateMonitor("codex_monitor_cancel_job", { job_id: job.jobId }, "cancelling");
+      header.append(cancel);
+    }
+    const thread = element("p", undefined, "thread muted");
+    thread.append(strings.threadPrefix, element("code", job.threadId || strings.pending));
+    let verify: string = strings.verifyNone;
+    if (job.verify) {
+      verify = job.verify.passed ? strings.verifyPassed : strings.verifyFailed(job.verify.exitCode);
+    }
+    item.append(header, thread, element("p", strings.formatJobMeta(job.round, job.effort, job.sandbox, verify), "muted"));
+
+    const links = element("div", undefined, "artifact-links");
+    const artifacts = [
+      [strings.artifactLabels.diff, job.artifacts.diff],
+      [strings.artifactLabels.verifyLog, job.artifacts.verifyLog],
+      [strings.artifactLabels.codexLog, job.artifacts.codexLog],
+    ] as const;
+    for (const [label, uri] of artifacts) {
+      if (!uri?.startsWith("file://")) continue;
+      const link = element("a", label);
+      link.href = uri;
+      link.onclick = (event) => {
+        event.preventDefault();
+        void openArtifact(uri);
+      };
+      links.append(link);
+    }
+    if (links.childElementCount) item.append(links);
+    list.append(item);
+  }
+  jobs.append(list);
+}
+
+function renderTelemetry(telemetry: MonitorPayload["telemetry"]) {
+  const strings = t();
+  setText("run-count", formatNumber(telemetry.rolling24h.runCount));
+  setText("percent-drop", `${formatNumber(telemetry.rolling24h.percentDrop)}%`);
+  recentRuns.replaceChildren();
+  if (telemetry.recentRuns.length === 0) {
+    recentRuns.append(element("p", strings.noRuns, "muted"));
+    return;
+  }
+  const table = element("table");
+  table.setAttribute("aria-label", strings.recentRunsAria);
+  const headers = table.createTHead().insertRow();
+  for (const label of strings.tableHeaders) {
+    const th = element("th", label);
+    th.scope = "col";
+    headers.append(th);
+  }
+  const body = table.createTBody();
+  for (const run of telemetry.recentRuns) {
+    const row = body.insertRow();
+    row.insertCell().textContent = formatDate(run.ts);
+    const details = row.insertCell();
+    const eventLabel = strings.events[run.event] ?? run.event.replace(/_/g, " ");
+    const statusLabel = strings.jobStatuses[run.status] ?? run.status;
+    details.append(
+      element("div", eventLabel),
+      element("small", `${statusLabel} · ${run.effort}`, "muted")
+    );
+    row.insertCell().textContent = `${formatNumber(run.durationMs / 1000)}s`;
+    row.insertCell().textContent = run.minRemainingPercent === null ? "—" : `${formatNumber(run.minRemainingPercent)}%`;
+  }
+  recentRuns.append(table);
+}
+
+function render(payload: MonitorPayload) {
+  lastPayload = payload;
+  renderQuota(payload.quota);
+  renderJobs(payload.jobs);
+  renderTelemetry(payload.telemetry);
+  dashboard.hidden = false;
+}
+
+function applyLocale() {
+  const strings = t();
+  document.documentElement.lang = strings.htmlLang;
+  document.title = strings.appTitle;
+  setText("app-title", strings.appTitle);
+  langToggle.textContent = strings.langToggle;
+  langToggle.setAttribute("aria-label", strings.langToggleAria);
+  refresh.textContent = strings.refresh;
+  setText("quota-title", strings.quotaTitle);
+  setText("plan-label", strings.planLabel);
+  setText("credits-label", strings.creditsLabel);
+  setText("jobs-title", strings.jobsTitle);
+  setText("telemetry-title", strings.telemetryTitle);
+  setText("runs-label", strings.runsLabel);
+  setText("drop-label", strings.dropLabel);
+  setText("recent-runs-title", strings.recentRunsTitle);
+  if (lastStatusKey) {
+    showStatus(lastStatusKey);
+  }
+  if (lastPayload) {
+    render(lastPayload);
+  }
+}
+
+function setBusy(value: boolean) {
+  busy = value;
+  refresh.disabled = value;
+  for (const button of jobs.querySelectorAll<HTMLButtonElement>("[data-cancel-job]")) {
+    button.disabled = value;
+  }
+}
+
+async function updateMonitor(name: string, args: Record<string, unknown>, progressKey: StatusKey) {
+  if (busy) return;
+  setBusy(true);
+  showStatus(progressKey);
+  try {
+    const result = await app.callServerTool({ name, arguments: args });
+    const text = result.content.find((part) => part.type === "text")?.text;
+    if (result.isError || !result.structuredContent) {
+      if (text) {
+        showMessage(text);
+      } else {
+        showStatus("updateError");
+      }
+      return;
+    }
+    render(result.structuredContent as MonitorPayload);
+    showMessage(text ?? "");
+  } catch {
+    showStatus("updateRetryError");
+  } finally {
+    setBusy(false);
+  }
+}
+
+function applyContext(context: ReturnType<App["getHostContext"]>) {
+  if (context?.theme) applyDocumentTheme(context.theme);
+  if (context?.styles?.variables) applyHostStyleVariables(context.styles.variables);
+  if (context?.safeAreaInsets) {
+    for (const [edge, inset] of Object.entries(context.safeAreaInsets)) {
+      document.documentElement.style.setProperty(`--safe-${edge}`, `${inset}px`);
+    }
+  }
+}
+
+app.ontoolinput = () => showStatus("loading");
+app.ontoolresult = (result) => {
+  if (result.isError || !result.structuredContent) {
+    showStatus("loadError");
+    return;
+  }
+  render(result.structuredContent as MonitorPayload);
+  showMessage("");
+};
+app.onhostcontextchanged = (context) => applyContext(context);
+refresh.onclick = () => void updateMonitor("codex_monitor_refresh", { refresh: true }, "refreshing");
+langToggle.onclick = () => {
+  currentLang = currentLang === "zh" ? "en" : "zh";
+  applyLocale();
+};
+
+applyLocale();
+
+async function connect() {
+  try {
+    await app.connect();
+    applyContext(app.getHostContext());
+    refresh.disabled = false;
+    if (dashboard.hidden && lastStatusKey === "connecting") {
+      showStatus("loading");
+    }
+  } catch {
+    showStatus("connectError");
+  }
+}
+
+void connect();
