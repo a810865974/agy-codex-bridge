@@ -43,29 +43,35 @@ const html = `<!doctype html>
           <span id="guard" class="badge"></span>
         </header>
         <dl class="facts">
-          <div><dt id="plan-label">套餐类型</dt><dd id="plan"></dd></div>
-          <div><dt id="credits-label">重置券</dt><dd id="credits"></dd></div>
+          <div>
+            <dt id="plan-label">套餐类型</dt>
+            <dd id="plan"></dd>
+          </div>
+          <div>
+            <dt id="credits-label">重置券</dt>
+            <dd id="credits"></dd>
+          </div>
         </dl>
         <div id="windows" class="windows"></div>
         <p id="pacing" class="pacing" hidden></p>
         <div class="dispatch-policy">
           <div id="dispatch-mode-field" class="dispatch-field">
             <label id="dispatch-mode-label" for="dispatch-mode-select">派发策略</label>
-            <select id="dispatch-mode-select">
-              <option value="auto">智能自动</option>
-              <option value="all_code">全编程交给 Codex</option>
-              <option value="review_only">仅只读审查</option>
-              <option value="off">关闭自动（仅手动）</option>
-            </select>
+            <div class="custom-select" data-select="dispatch-mode">
+              <button id="dispatch-mode-select" type="button" class="select-trigger" aria-haspopup="listbox" aria-expanded="false">
+                <span class="select-value">智能自动</span>
+              </button>
+              <ul id="dispatch-mode-menu" class="select-menu" role="listbox" aria-labelledby="dispatch-mode-label" hidden></ul>
+            </div>
           </div>
           <div class="dispatch-field">
             <label id="default-effort-label" for="default-effort-select">Codex 推理强度</label>
-            <select id="default-effort-select">
-              <option value="auto">自动</option>
-              <option value="low">低 (省额度)</option>
-              <option value="medium">中</option>
-              <option value="high">高</option>
-            </select>
+            <div class="custom-select" data-select="default-effort">
+              <button id="default-effort-select" type="button" class="select-trigger" aria-haspopup="listbox" aria-expanded="false">
+                <span class="select-value">自动</span>
+              </button>
+              <ul id="default-effort-menu" class="select-menu" role="listbox" aria-labelledby="default-effort-label" hidden></ul>
+            </div>
           </div>
           <label id="worktree-setting-row" class="worktree-setting" for="isolate-worktree-toggle">
             <span id="isolate-worktree-label">Worktree 隔离</span>
@@ -95,6 +101,7 @@ const html = `<!doctype html>
       </section>
     </div>
   </main>
+  <div id="ui-tooltip" class="ui-tooltip" role="tooltip" hidden></div>
   <script>${script}</script>
 </body>
 </html>

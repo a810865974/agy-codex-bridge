@@ -480,7 +480,8 @@ function renderQuota(quota: MonitorPayload["quota"]) {
   const guard = document.getElementById("guard")!;
   guard.textContent = strings.guardLabels[quota.level] ?? quota.level;
   guard.dataset.state = quota.level.toLowerCase();
-  setText("plan", quota.planType ?? strings.unknown);
+  const planType = quota.planType?.trim();
+  setText("plan", planType ? planType.charAt(0).toUpperCase() + planType.slice(1) : strings.unknown);
   setText("credits", quota.level === "UNKNOWN" ? "—" : formatNumber(quota.resetCreditsAvailable));
   windows.replaceChildren();
 
@@ -661,8 +662,8 @@ function renderDashboard(payload: MonitorPayload) {
   dashboard.hidden = false;
 }
 
-const ACTIVE_POLL_MS = 5_000;
-const IDLE_POLL_MS = 30_000;
+const ACTIVE_POLL_MS = 2_500;
+const IDLE_POLL_MS = 6_000;
 
 let connected = false;
 let silentRefreshing = false;
@@ -683,21 +684,23 @@ function scheduleAutoRefresh() {
 }
 
 async function runSilentRefresh() {
+  if (silentRefreshing) return;
   if (
     !connected ||
     document.hidden ||
     busy ||
-    silentRefreshing ||
     dispatchModeSelect.isOpen() ||
     defaultEffortSelect.isOpen()
   ) {
     scheduleAutoRefresh();
     return;
   }
+  clearAutoRefresh();
   silentRefreshing = true;
+  const previousPayload = lastPayload;
   try {
     const result = await app.callServerTool({ name: "codex_monitor_refresh", arguments: { refresh: false } });
-    if (!result.isError && result.structuredContent) {
+    if (!busy && lastPayload === previousPayload && !result.isError && result.structuredContent) {
       render(result.structuredContent as MonitorPayload);
     }
   } catch {
@@ -832,6 +835,7 @@ document.addEventListener("visibilitychange", () => {
     void runSilentRefresh();
   }
 });
+window.addEventListener("focus", () => void runSilentRefresh());
 
 applyLocale();
 
