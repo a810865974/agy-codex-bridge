@@ -60,7 +60,7 @@ const html = `<!doctype html>
             <p id="dispatch-mode-hint" class="muted" aria-live="polite"></p>
           </div>
           <div class="dispatch-field">
-            <label id="default-effort-label" for="default-effort-select">默认推理强度</label>
+            <label id="default-effort-label" for="default-effort-select">Codex 推理强度</label>
             <select id="default-effort-select">
               <option value="auto">自动</option>
               <option value="low">低 (省额度)</option>
@@ -69,15 +69,23 @@ const html = `<!doctype html>
             </select>
           </div>
           <label class="worktree-setting" for="isolate-worktree-toggle">
-            <span id="isolate-worktree-label">默认 Worktree 隔离</span>
-            <input id="isolate-worktree-toggle" type="checkbox" role="switch" aria-labelledby="isolate-worktree-label">
-            <span id="isolate-worktree-state" class="muted" aria-hidden="true">已关闭</span>
+            <div class="worktree-copy">
+              <span id="isolate-worktree-label">Worktree 隔离</span>
+              <span id="isolate-worktree-hint" class="muted">写任务在独立 Git worktree 中执行</span>
+            </div>
+            <div class="worktree-control">
+              <span id="isolate-worktree-state" class="muted" aria-hidden="true">已关闭</span>
+              <input id="isolate-worktree-toggle" type="checkbox" role="switch" aria-labelledby="isolate-worktree-label">
+            </div>
           </label>
         </div>
       </section>
       <section class="panel" aria-labelledby="jobs-title">
-        <h2 id="jobs-title">活动与近期任务</h2>
-        <div id="jobs"></div>
+        <header class="section-header">
+          <h2 id="jobs-title">活动与近期任务</h2>
+          <span id="jobs-count" class="count-pill" hidden></span>
+        </header>
+        <div id="jobs" class="scroll-box jobs-scroll"></div>
       </section>
       <section class="panel telemetry" aria-labelledby="telemetry-title">
         <h2 id="telemetry-title">24 小时遥测</h2>
@@ -85,8 +93,11 @@ const html = `<!doctype html>
           <div><dt id="runs-label">运行次数</dt><dd id="run-count"></dd></div>
           <div><dt id="drop-label">额度消耗</dt><dd id="percent-drop"></dd></div>
         </dl>
-        <h3 id="recent-runs-title">近期运行记录</h3>
-        <div id="recent-runs"></div>
+        <div class="subsection-header">
+          <h3 id="recent-runs-title">近期运行记录</h3>
+          <span id="recent-runs-count" class="count-pill" hidden></span>
+        </div>
+        <div id="recent-runs" class="scroll-box runs-scroll"></div>
       </section>
     </div>
   </main>

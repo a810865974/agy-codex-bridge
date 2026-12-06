@@ -33,9 +33,10 @@ const MESSAGES = {
       review_only: { label: "仅只读审查", hint: "Antigravity 修改代码，Codex 只读审查非简单改动。" },
       off: { label: "关闭自动（仅手动）", hint: "Antigravity 直接处理，仅在你明确要求时派发。" },
     },
-    defaultEffortLabel: "默认推理强度",
+    defaultEffortLabel: "Codex 推理强度",
     effortOptions: { auto: "自动", low: "低 (省额度)", medium: "中", high: "高" },
-    isolateWorktreeLabel: "默认 Worktree 隔离",
+    isolateWorktreeLabel: "Worktree 隔离",
+    isolateWorktreeHint: "写任务在独立 Git worktree 中执行",
     isolateWorktreeOn: "已开启",
     isolateWorktreeOff: "已关闭",
     planLabel: "套餐类型",
@@ -69,7 +70,7 @@ const MESSAGES = {
       RED: "RED 熔断",
       UNKNOWN: "UNKNOWN 未知",
     } as Record<string, string>,
-    formatWindowLabel: (label: string, remaining: string) => `${label} · 剩余 ${remaining}%`,
+    formatWindowLabel: (label: string) => label,
     formatResetAt: (time: string) => `${time} 重置`,
     formatPacing: (warning: string) => `24 小时消耗预警 · ${warning}`,
     noJobs: "当前桥接会话暂无任务。",
@@ -117,9 +118,10 @@ const MESSAGES = {
       review_only: { label: "Review only (read-only)", hint: "Antigravity edits. Codex reviews non-trivial changes in read-only mode." },
       off: { label: "Off (manual only)", hint: "Antigravity handles edits. Codex runs when you ask." },
     },
-    defaultEffortLabel: "Default reasoning effort",
+    defaultEffortLabel: "Codex reasoning effort",
     effortOptions: { auto: "Auto", low: "Low (save quota)", medium: "Medium", high: "High" },
-    isolateWorktreeLabel: "Default Worktree isolation",
+    isolateWorktreeLabel: "Worktree isolation",
+    isolateWorktreeHint: "Run write tasks in an isolated Git worktree",
     isolateWorktreeOn: "ON",
     isolateWorktreeOff: "OFF",
     planLabel: "Plan",
@@ -153,7 +155,7 @@ const MESSAGES = {
       RED: "RED",
       UNKNOWN: "UNKNOWN",
     } as Record<string, string>,
-    formatWindowLabel: (label: string, remaining: string) => `${label} window · ${remaining}% remaining`,
+    formatWindowLabel: (label: string) => `${label} window`,
     formatResetAt: (time: string) => `Resets ${time}`,
     formatPacing: (warning: string) => `24h pacing alert · ${warning}`,
     noJobs: "No jobs in this bridge session.",
@@ -257,18 +259,22 @@ function renderQuota(quota: MonitorPayload["quota"]) {
   for (const window of quota.windows) {
     const remaining = formatNumber(window.remainingPercent);
     const windowName = strings.windowLabels[window.label] ?? window.label;
-    const label = element("label", strings.formatWindowLabel(windowName, remaining));
+    const label = element("label", strings.formatWindowLabel(windowName));
+    const pct = element("span", `${remaining}%`, "window-pct");
+    const head = element("div", undefined, "window-head");
     const progress = element("progress");
     progress.id = `quota-${window.slot}`;
     progress.max = 100;
     progress.value = Math.min(100, Math.max(0, window.remainingPercent));
+    progress.dataset.level = window.remainingPercent < 20 ? "low" : window.remainingPercent < 50 ? "medium" : "high";
     label.htmlFor = progress.id;
+    head.append(label, pct);
 
     const row = element("div", undefined, "window");
     const reset = window.resetsAt > 0
       ? strings.formatResetAt(formatDate(window.resetsAt * 1000))
       : strings.resetUnavailable;
-    row.append(label, progress, element("p", reset, "muted"));
+    row.append(head, progress, element("p", reset, "muted"));
     windows.append(row);
   }
   if (quota.windows.length === 0) {
@@ -300,8 +306,15 @@ async function openArtifact(uri: string) {
   }
 }
 
+function setCountPill(id: string, count: number) {
+  const pill = document.getElementById(id)!;
+  pill.hidden = count === 0;
+  pill.textContent = count > 0 ? formatNumber(count) : "";
+}
+
 function renderJobs(sessionJobs: MonitorPayload["jobs"]) {
   const strings = t();
+  setCountPill("jobs-count", sessionJobs.length);
   jobs.replaceChildren();
   if (sessionJobs.length === 0) {
     jobs.append(element("p", strings.noJobs, "muted"));
@@ -358,6 +371,7 @@ function renderTelemetry(telemetry: MonitorPayload["telemetry"]) {
   const strings = t();
   setText("run-count", formatNumber(telemetry.rolling24h.runCount));
   setText("percent-drop", `${formatNumber(telemetry.rolling24h.percentDrop)}%`);
+  setCountPill("recent-runs-count", telemetry.recentRuns.length);
   recentRuns.replaceChildren();
   if (telemetry.recentRuns.length === 0) {
     recentRuns.append(element("p", strings.noRuns, "muted"));
@@ -427,6 +441,7 @@ function applyLocale() {
   setText("dispatch-mode-label", strings.dispatchModeLabel);
   setText("default-effort-label", strings.defaultEffortLabel);
   setText("isolate-worktree-label", strings.isolateWorktreeLabel);
+  setText("isolate-worktree-hint", strings.isolateWorktreeHint);
   for (const option of dispatchModeSelect.options) {
     option.textContent = strings.dispatchModes[option.value as DispatchMode].label;
   }
