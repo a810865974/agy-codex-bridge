@@ -656,6 +656,7 @@ function closeRunDetail(restoreFocus = false) {
 function openRunDetail(anchor: HTMLTableRowElement, run: Run, payload: MonitorPayload) {
   if (detailAnchor === anchor) {
     closeRunDetail(true);
+    showRunBrief(anchor, run);
     return;
   }
   hideRunBrief();
