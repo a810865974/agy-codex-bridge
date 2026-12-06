@@ -508,7 +508,7 @@ async function executeDispatchJob(
       cwd: workCwd,
       sandbox: record.sandbox,
       effort: record.effort,
-      timeoutSec: input.timeout_sec ?? 300,
+      timeoutSec: input.timeout_sec ?? 600,
       onTurnStarted: (turnId) => trackJobTurn(record, turnId),
     });
     record.turnId = undefined;
@@ -518,7 +518,7 @@ async function executeDispatchJob(
       verifyCmd: input.verify_cmd,
       autoHeal: input.auto_heal ?? 1,
       cwd: workCwd,
-      timeoutSec: input.timeout_sec ?? 300,
+      timeoutSec: input.timeout_sec ?? 600,
     });
 
     const currTree = captureGitTree(
@@ -539,7 +539,7 @@ async function executeDispatchJob(
     });
 
     const durationSec = Math.round((Date.now() - startedAt) / 1000);
-    const cardStatus = record.cancelRequested ? "cancelled" : turnResult.status === "completed" ? "completed" : "failed";
+    const cardStatus = resolveCardStatus(record.cancelRequested, turnResult.status, verifyResult?.passed);
 
     record.status = cardStatus;
     record.finishedAt = Date.now();
@@ -617,7 +617,7 @@ async function executeWhipRound(
     cwd: workCwd,
     sandbox: record.sandbox,
     effort: record.effort,
-    timeoutSec: input.timeout_sec ?? 300,
+    timeoutSec: input.timeout_sec ?? 600,
     onTurnStarted: (turnId) => trackJobTurn(record, turnId),
   });
   record.turnId = undefined;
@@ -627,7 +627,7 @@ async function executeWhipRound(
     verifyCmd: input.verify_cmd,
     autoHeal: 1,
     cwd: workCwd,
-    timeoutSec: input.timeout_sec ?? 300,
+    timeoutSec: input.timeout_sec ?? 600,
   });
 
   const currTree = captureGitTree(
@@ -647,7 +647,7 @@ async function executeWhipRound(
     codexLog: [turnResult.rawLog, extraLog].filter(Boolean).join("\n\n"),
   });
 
-  const cardStatus = record.cancelRequested ? "cancelled" : turnResult.status === "completed" ? "completed" : "failed";
+  const cardStatus = resolveCardStatus(record.cancelRequested, turnResult.status, verifyResult?.passed);
   const card: L0DigestCard = {
     status: cardStatus,
     round: record.round,
@@ -733,6 +733,16 @@ async function runVerifyWithAutoHeal(args: {
   }
 
   return { verifyResult, autoHealCount, extraLog };
+}
+
+function resolveCardStatus(
+  cancelRequested: boolean | undefined,
+  turnStatus: string,
+  verifyPassed: boolean | undefined
+): "cancelled" | "completed" | "failed" {
+  if (cancelRequested) return "cancelled";
+  if (verifyPassed !== undefined) return verifyPassed ? "completed" : "failed";
+  return turnStatus === "completed" ? "completed" : "failed";
 }
 
 function buildAnchoredPrompt(task: string, anchors?: FileAnchor[], verifyCmd?: string): string {

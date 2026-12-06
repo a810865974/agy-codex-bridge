@@ -97,7 +97,7 @@ const MESSAGES = {
       codexLog: "Codex 日志",
     },
     noRuns: "暂无运行记录。",
-    tableHeaders: ["时间", "事件", "耗时", "剩余额度"] as const,
+    tableHeaders: ["时间", "事件", "耗时", "额度"] as const,
     events: {
       dispatch: "派发任务",
       whip: "追问返修",
@@ -182,7 +182,7 @@ const MESSAGES = {
       codexLog: "Codex log",
     },
     noRuns: "No runs recorded yet.",
-    tableHeaders: ["Time", "Run", "Duration", "Quota left"] as const,
+    tableHeaders: ["Time", "Run", "Duration", "Quota"] as const,
     events: {} as Record<string, string>,
   },
 } as const;
@@ -200,10 +200,6 @@ const windows = document.getElementById("windows")!;
 const recentRuns = document.getElementById("recent-runs")!;
 const fileViewResult = z.object({ isError: z.boolean().optional() });
 
-const dateFormatters: Record<Locale, Intl.DateTimeFormat> = {
-  zh: new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }),
-  en: new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" }),
-};
 const numberFormatters: Record<Locale, Intl.NumberFormat> = {
   zh: new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 }),
   en: new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 }),
@@ -240,7 +236,13 @@ function showStatus(key: StatusKey) {
 
 function formatDate(ms: number) {
   const date = new Date(ms);
-  return Number.isFinite(date.getTime()) ? dateFormatters[currentLang].format(date) : t().unknown;
+  if (!Number.isFinite(date.getTime())) return t().unknown;
+  const yy = String(date.getFullYear()).slice(-2);
+  const m = date.getMonth() + 1;
+  const d = date.getDate();
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  return `${yy}/${m}/${d} ${hh}:${mm}`;
 }
 
 function formatNumber(value: number) {

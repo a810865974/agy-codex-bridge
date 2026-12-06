@@ -308,4 +308,3 @@ thead th {
 tbody td { border-top: 1px solid var(--color-border-primary, var(--line)); }
 tbody tr:first-child td { border-top: 0; }
 tbody tr:hover td { background: var(--color-background-secondary, var(--surface-subtle)); }
-th:nth-child(n+3), td:nth-child(n+3) { text-align: end; }
