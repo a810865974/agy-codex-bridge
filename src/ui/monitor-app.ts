@@ -629,13 +629,17 @@ function hideRunBrief(anchor?: HTMLTableRowElement) {
   stopRunClock();
 }
 
+function runEffortLabel(effort: Run["effort"]) {
+  return t().effortOptions[effort === "ultra" ? "xhigh" : effort];
+}
+
 function showRunBrief(anchor: HTMLTableRowElement, run: Run) {
   if (detailAnchor || customSelects.some((select) => select.isOpen())) return;
   briefAnchor = anchor;
   const runtime = element("div", undefined, "muted");
   showRunRuntime(run, runtime, true);
   briefCard.replaceChildren(
-    element("strong", run.model || t().unknown),
+    element("strong", `${run.model || t().unknown} · ${runEffortLabel(run.effort)}`),
     runtime,
     element("p", run.task?.trim() || t().earlierRun, "run-snippet"),
     element("small", t().detailHint, "muted")
@@ -682,7 +686,7 @@ function openRunDetail(anchor: HTMLTableRowElement, run: Run, payload: MonitorPa
   showRunRuntime(run, runtime, false);
   for (const [label, value] of [
     [fields.model, run.model || strings.unknown],
-    [fields.effort, strings.effortOptions[run.effort === "ultra" ? "xhigh" : run.effort]],
+    [fields.effort, runEffortLabel(run.effort)],
     [fields.sandbox, run.sandbox],
     [fields.duration, runtime],
     [fields.quota, quotaLeft(run, payload)],
@@ -729,8 +733,6 @@ function openRunDetail(anchor: HTMLTableRowElement, run: Run, payload: MonitorPa
   close.focus({ preventScroll: true });
 }
 
-const EFFORT_SHORT = { low: "L", medium: "M", high: "H", ultra: "XH" } as const;
-
 function appendRunRow(body: HTMLTableSectionElement, run: Run, payload: MonitorPayload) {
   const running = isRunning(run);
   const row = body.insertRow();
@@ -742,9 +744,7 @@ function appendRunRow(body: HTMLTableSectionElement, run: Run, payload: MonitorP
   button.type = "button";
   button.setAttribute("aria-haspopup", "dialog");
   if (!running && run.status === "failed") button.classList.add("run-failed");
-  const cell = element("div", undefined, "run-cell");
-  cell.append(button, element("span", EFFORT_SHORT[run.effort], "run-effort"));
-  row.insertCell().append(cell);
+  row.insertCell().append(button);
   row.insertCell().textContent = running ? t().runningDuration : `${runDuration(run)}s`;
   row.insertCell().textContent = running ? "\u2014" : quotaLeft(run, payload);
   row.onclick = () => openRunDetail(row, run, payload);
@@ -860,6 +860,17 @@ recentRuns.addEventListener("scroll", () => {
   void loadMoreRuns();
 }, { passive: true });
 
+let pointerActive = false;
+document.addEventListener("pointerdown", () => {
+  pointerActive = true;
+}, { capture: true });
+window.addEventListener("pointerup", () => {
+  pointerActive = false;
+}, { capture: true });
+window.addEventListener("pointercancel", () => {
+  pointerActive = false;
+}, { capture: true });
+
 document.addEventListener("pointerdown", (event) => {
   if (
     detailAnchor &&
@@ -915,6 +926,7 @@ const IDLE_POLL_MS = 6_000;
 let connected = false;
 let silentRefreshing = false;
 let pollTimer: number | null = null;
+let focusTimer: number | null = null;
 
 function clearAutoRefresh() {
   if (pollTimer !== null) {
@@ -936,7 +948,9 @@ async function runSilentRefresh() {
     !connected ||
     document.hidden ||
     busy ||
+    briefAnchor ||
     detailAnchor ||
+    pointerActive ||
     loadingMore ||
     customSelects.some((select) => select.isOpen())
   ) {
@@ -952,7 +966,9 @@ async function runSilentRefresh() {
     const payload = await fillRunHistoryGap(result.structuredContent as MonitorPayload);
     if (
       !busy &&
+      !briefAnchor &&
       !detailAnchor &&
+      !pointerActive &&
       !customSelects.some((select) => select.isOpen()) &&
       lastPayload === previousPayload &&
       payload
@@ -1099,7 +1115,14 @@ document.addEventListener("visibilitychange", () => {
     void runSilentRefresh();
   }
 });
-window.addEventListener("focus", () => void runSilentRefresh());
+window.addEventListener("focus", () => {
+  if (focusTimer !== null) window.clearTimeout(focusTimer);
+  focusTimer = window.setTimeout(() => {
+    focusTimer = null;
+    if (briefAnchor || detailAnchor || pointerActive) return;
+    void runSilentRefresh();
+  }, 150);
+});
 
 applyLocale();
 
