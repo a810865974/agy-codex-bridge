@@ -240,6 +240,8 @@ let stateVersion = 0;
 let lastRunsSignature = "";
 let pendingRunsPayload: MonitorPayload | null = null;
 let runsColState: RunsColumnState | null = null;
+let cachedRunsBounds: { table: HTMLTableElement; lang: Locale; minW: RunsColumns; fullW: RunsColumns } | null = null;
+const activePillWidths: Partial<Record<Locale, number>> = {};
 let runsMeasureContext: CanvasRenderingContext2D | null | undefined;
 let lastStatusKey: StatusKey | null = "connecting";
 let tooltipAnchor: HTMLElement | null = null;
@@ -1014,15 +1016,20 @@ function measureRunsBounds(table: HTMLTableElement) {
 
   const strings = t();
   const headers = strings.tableHeaders;
-  const activePill = table.querySelector(".active-pill");
-  let activePillWidth = activePill?.getBoundingClientRect().width;
+  let activePillWidth = activePillWidths[currentLang];
   if (activePillWidth === undefined) {
-    const probe = element("span", strings.runningDuration, "active-pill");
-    probe.style.position = "absolute";
-    probe.style.visibility = "hidden";
-    recentRuns.append(probe);
-    activePillWidth = probe.getBoundingClientRect().width;
-    probe.remove();
+    const activePill = table.querySelector(".active-pill");
+    if (activePill) {
+      activePillWidth = activePill.getBoundingClientRect().width;
+    } else {
+      const probe = element("span", strings.runningDuration, "active-pill");
+      probe.style.position = "absolute";
+      probe.style.visibility = "hidden";
+      recentRuns.append(probe);
+      activePillWidth = probe.getBoundingClientRect().width;
+      probe.remove();
+    }
+    activePillWidths[currentLang] = activePillWidth;
   }
 
   const minW: RunsColumns = [
@@ -1036,7 +1043,7 @@ function measureRunsBounds(table: HTMLTableElement) {
     fullW[0] = Math.max(fullW[0], measure(cell.dataset.fullTime ?? cell.textContent ?? "") + cellExtra);
   }
   for (const title of table.querySelectorAll(".run-trigger-text")) {
-    fullW[1] = Math.max(fullW[1], title.scrollWidth + cellExtra);
+    fullW[1] = Math.max(fullW[1], measure(title.textContent ?? "") + cellExtra);
   }
   for (const cell of table.querySelectorAll("tbody td:nth-child(3)")) {
     if (!cell.firstElementChild) {
@@ -1117,20 +1124,23 @@ function computeRunsColumns(
   return cols;
 }
 
-function layoutRunsTable(reset = false) {
+function layoutRunsTable(reset = false, measuredWidth?: number) {
   const table = recentRuns.querySelector("table");
   if (!table) return;
   const columns = table.querySelectorAll<HTMLTableColElement>("colgroup > col");
-  const totalWidth = recentRuns.clientWidth;
+  const totalWidth = measuredWidth ?? recentRuns.clientWidth;
   if (columns.length !== 4 || totalWidth <= 0) return;
 
-  const { minW, fullW } = measureRunsBounds(table);
+  if (!cachedRunsBounds || cachedRunsBounds.table !== table || cachedRunsBounds.lang !== currentLang || reset) {
+    cachedRunsBounds = { table, lang: currentLang, ...measureRunsBounds(table) };
+  }
+  const { minW, fullW } = cachedRunsBounds;
   const cols = computeRunsColumns(totalWidth, minW, fullW, reset ? null : runsColState, currentLang);
   columns.forEach((col, i) => { col.style.width = `${cols[i].toFixed(2)}px`; });
-  if (cols[0] < fullW[0] - 0.5) {
-    table.dataset.compactTime = "true";
-  } else {
-    delete table.dataset.compactTime;
+  const compactTime = cols[0] < fullW[0] - 0.5;
+  if (compactTime !== (table.dataset.compactTime === "true")) {
+    if (compactTime) table.dataset.compactTime = "true";
+    else delete table.dataset.compactTime;
   }
   runsColState = { lang: currentLang, width: totalWidth, cols };
   for (const button of table.querySelectorAll<HTMLButtonElement>(".run-trigger[data-marquee='true']")) {
@@ -1139,6 +1149,7 @@ function layoutRunsTable(reset = false) {
 }
 
 function renderRuns(payload: MonitorPayload) {
+  cachedRunsBounds = null;
   const strings = t();
   const { telemetry, runningJobs } = payload;
   setText("completed-runs-count", strings.completedCount(formatNumber(telemetry.completedCount)));
@@ -1252,6 +1263,7 @@ async function loadMoreRuns() {
     const body = recentRuns.querySelector("tbody");
     if (body) {
       for (const run of page.items) appendRunRow(body, run, payload);
+      if (page.items.length) cachedRunsBounds = null;
     } else if (!detailAnchor) {
       renderRuns(payload);
     }
@@ -1270,8 +1282,15 @@ recentRuns.addEventListener("scroll", () => {
 }, { passive: true });
 
 if (typeof ResizeObserver !== "undefined") {
+  let resizeRaf = 0;
   const observer = new ResizeObserver(() => {
-    if (recentRuns.clientWidth !== runsColState?.width) layoutRunsTable(false);
+    if (resizeRaf) return;
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0;
+      const width = recentRuns.clientWidth;
+      if (Math.abs(width - (runsColState?.width ?? -1)) < 1) return;
+      layoutRunsTable(false, width);
+    });
   });
   observer.observe(recentRuns);
 }
@@ -1438,6 +1457,7 @@ function render(payload: MonitorPayload, syncHistory = true) {
 
 function applyLocale() {
   runsColState = null;
+  cachedRunsBounds = null;
   closeRunDetail();
   hideRunBrief();
   const strings = t();
