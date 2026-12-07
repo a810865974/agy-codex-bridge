@@ -431,6 +431,7 @@ button:focus-visible, a:focus-visible, .select-trigger:focus-visible,
   scrollbar-color: var(--color-border-primary, var(--line)) transparent;
 }
 .runs-scroll {
+  contain: layout style;
   max-height: 300px;
   border: 1px solid var(--color-border-primary, var(--line));
   border-radius: 8px;
@@ -450,22 +451,30 @@ th:nth-child(4), td:nth-child(4) {
   text-align: center;
 }
 thead th, td:not(:nth-child(1)) { white-space: nowrap; }
-tbody td:nth-child(1) { white-space: nowrap; }
+tbody td:nth-child(1) { white-space: nowrap; overflow: hidden; }
 .run-time { display: inline-flex; align-items: baseline; white-space: nowrap; }
 .run-date {
   display: inline-block;
-  overflow: hidden;
-  max-width: 10ch;
   margin-inline-end: 0.35em;
   opacity: 1;
-  transition: max-width 200ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    opacity 160ms ease,
-    margin-inline-end 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transform: translateX(0);
+}
+.run-clock {
+  display: inline-block;
+  transform: translateX(0);
+}
+tr.time-anim .run-date {
+  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 140ms ease;
+}
+tr.time-anim .run-clock {
+  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 table[data-compact-time="true"] .run-date {
-  max-width: 0;
-  margin-inline-end: 0;
   opacity: 0;
+  transform: translateX(-8px);
+}
+table[data-compact-time="true"] .run-clock {
+  transform: translateX(var(--date-shift, -48px));
 }
 thead th {
   position: sticky;
@@ -477,7 +486,11 @@ thead th {
 }
 tbody td { border-top: 1px solid var(--color-border-primary, var(--line)); }
 tbody tr:first-child td { border-top: 0; }
-tbody tr { cursor: pointer; }
+tbody tr {
+  cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 31px;
+}
 tbody tr:hover td, tbody tr:focus-within td { background: var(--color-background-secondary, var(--surface-subtle)); }
 .run-trigger, .run-trigger:hover:enabled {
   background: transparent;
@@ -552,6 +565,7 @@ tbody tr:hover td, tbody tr:focus-within td { background: var(--color-background
 .run-full-text { white-space: pre-wrap; margin: 0 0 9px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .ui-tooltip, .run-detail, .run-date, #quota-ring-fill { transition: none; }
+  .ui-tooltip, .run-detail, #quota-ring-fill,
+  tr.time-anim .run-date, tr.time-anim .run-clock { transition: none; }
   .run-trigger-text, .run-trigger[data-marquee="true"] .run-trigger-text { transition: none; }
 }

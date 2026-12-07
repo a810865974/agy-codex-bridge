@@ -240,6 +240,7 @@ let stateVersion = 0;
 let lastRunsSignature = "";
 let pendingRunsPayload: MonitorPayload | null = null;
 let runsColState: RunsColumnState | null = null;
+let timeAnimTimer: number | undefined;
 let cachedRunsBounds: { table: HTMLTableElement; lang: Locale; minW: RunsColumns; fullW: RunsColumns } | null = null;
 const activePillWidths: Partial<Record<Locale, number>> = {};
 let runsMeasureContext: CanvasRenderingContext2D | null | undefined;
@@ -1041,6 +1042,10 @@ function measureRunsBounds(table: HTMLTableElement) {
   const fullW: RunsColumns = [...minW];
   for (const cell of table.querySelectorAll<HTMLTableCellElement>("tbody td:nth-child(1)")) {
     fullW[0] = Math.max(fullW[0], measure(cell.dataset.fullTime ?? cell.textContent ?? "") + cellExtra);
+    const dateText = cell.querySelector(".run-date")?.textContent ?? "";
+    if (dateText && !cell.style.getPropertyValue("--date-shift")) {
+      cell.style.setProperty("--date-shift", `-${Math.round(measure(dateText) + 4)}px`);
+    }
   }
   for (const title of table.querySelectorAll(".run-trigger-text")) {
     fullW[1] = Math.max(fullW[1], measure(title.textContent ?? "") + cellExtra);
@@ -1136,12 +1141,40 @@ function layoutRunsTable(reset = false, measuredWidth?: number) {
   }
   const { minW, fullW } = cachedRunsBounds;
   const cols = computeRunsColumns(totalWidth, minW, fullW, reset ? null : runsColState, currentLang);
-  columns.forEach((col, i) => { col.style.width = `${cols[i].toFixed(2)}px`; });
+  const w0 = Math.round(cols[0]);
+  const w1 = Math.round(cols[1]);
+  const w2 = Math.round(cols[2]);
+  const w3 = Math.max(0, totalWidth - w0 - w1 - w2);
+  const widths = [w0, w1, w2, w3];
   const compactTime = cols[0] < fullW[0] - 0.5;
-  if (compactTime !== (table.dataset.compactTime === "true")) {
-    if (compactTime) table.dataset.compactTime = "true";
-    else delete table.dataset.compactTime;
+  const compactValue = String(compactTime);
+  if (compactValue !== table.dataset.compactTime) {
+    const visibleRows: HTMLTableRowElement[] = [];
+    if (!reset && runsColState && table.dataset.compactTime !== undefined) {
+      const viewportTop = recentRuns.scrollTop;
+      const viewportBottom = viewportTop + recentRuns.clientHeight;
+      for (const row of table.querySelectorAll<HTMLTableRowElement>("tbody tr")) {
+        const top = row.offsetTop;
+        if (top >= viewportBottom) break;
+        if (top + row.offsetHeight > viewportTop) visibleRows.push(row);
+      }
+    }
+    window.clearTimeout(timeAnimTimer);
+    timeAnimTimer = undefined;
+    for (const row of table.querySelectorAll("tr.time-anim")) row.classList.remove("time-anim");
+    for (const row of visibleRows) row.classList.add("time-anim");
+    table.dataset.compactTime = compactValue;
+    if (visibleRows.length) {
+      timeAnimTimer = window.setTimeout(() => {
+        for (const row of visibleRows) row.classList.remove("time-anim");
+        timeAnimTimer = undefined;
+      }, 200);
+    }
   }
+  columns.forEach((col, i) => {
+    const width = `${widths[i]}px`;
+    if (col.style.width !== width) col.style.width = width;
+  });
   runsColState = { lang: currentLang, width: totalWidth, cols };
   for (const button of table.querySelectorAll<HTMLButtonElement>(".run-trigger[data-marquee='true']")) {
     startRunTitleMarquee(button);
