@@ -1035,17 +1035,12 @@ const runsColumnIndices = [0, 1, 2, 3] as const;
 const runsTextColumns = [0, 1] as const;
 
 function growColumns(cols: RunsColumns, delta: number, fullW: RunsColumns) {
-  while (delta > 0.01) {
-    const incomplete = runsTextColumns.filter((i) => cols[i] < fullW[i] - 0.01);
-    if (!incomplete.length) break;
-    const share = delta / incomplete.length;
-    for (const i of incomplete) {
-      const add = Math.min(fullW[i] - cols[i], share);
-      cols[i] += add;
-      delta -= add;
-    }
+  for (const i of runsTextColumns) {
+    const add = Math.min(delta, Math.max(0, fullW[i] - cols[i]));
+    cols[i] += add;
+    delta -= add;
   }
-  if (delta > 0.01) {
+  if (delta > 0) {
     for (const i of runsColumnIndices) cols[i] += delta / runsColumnIndices.length;
   }
 }
@@ -1077,17 +1072,20 @@ function computeRunsColumns(
   }
 
   let rem = -delta;
-  for (const [indices, bounds] of [[runsColumnIndices, fullW], [runsTextColumns, minW]] as const) {
-    while (rem > 0.01) {
-      const shrinkable = indices.filter((i) => cols[i] > bounds[i] + 0.01);
-      if (!shrinkable.length) break;
-      const share = rem / shrinkable.length;
-      for (const i of shrinkable) {
-        const sub = Math.min(cols[i] - bounds[i], share);
-        cols[i] -= sub;
-        rem -= sub;
-      }
+  while (rem > 0.01) {
+    const shrinkable = runsColumnIndices.filter((i) => cols[i] > fullW[i] + 0.01);
+    if (!shrinkable.length) break;
+    const share = rem / shrinkable.length;
+    for (const i of shrinkable) {
+      const sub = Math.min(cols[i] - fullW[i], share);
+      cols[i] -= sub;
+      rem -= sub;
     }
+  }
+  for (const i of [1, 0] as const) {
+    const sub = Math.min(Math.max(0, rem), Math.max(0, cols[i] - minW[i]));
+    cols[i] -= sub;
+    rem -= sub;
   }
   if (rem > 0.01) {
     const spare = cols.map((width) => Math.max(0, width - 24));

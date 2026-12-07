@@ -445,6 +445,10 @@ button:focus-visible, a:focus-visible, .select-trigger:focus-visible,
 
 table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
 th, td { padding: 7px 8px; text-align: start; vertical-align: top; }
+th:nth-child(3), td:nth-child(3),
+th:nth-child(4), td:nth-child(4) {
+  text-align: center;
+}
 thead th, td:not(:nth-child(1)) { white-space: nowrap; }
 tbody td:nth-child(1) { white-space: normal; }
 thead th {
