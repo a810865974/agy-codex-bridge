@@ -8,12 +8,12 @@ export function normalizeRunTitle(raw?: string): string | undefined {
   const title = raw?.trim().replace(/\s+/g, " ");
   if (!title) return undefined;
 
-  let width = 0;
+  let count = 0;
   let normalized = "";
   for (const { segment } of titleSegmenter.segment(title)) {
-    width += /[^\x00-\x7f]/.test(segment) ? 2 : 1;
-    if (width > 8) break;
+    if (count === 24) break;
     normalized += segment;
+    count++;
   }
   return normalized.trimEnd();
 }

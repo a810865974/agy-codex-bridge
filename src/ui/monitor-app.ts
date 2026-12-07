@@ -1,6 +1,5 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
 import { z } from "zod/v4";
-import { normalizeRunTitle } from "../dispatch-helpers.js";
 import type { MonitorPayload } from "../mcp-server.js";
 import type { BridgeSettings, DispatchMode } from "../settings.js";
 import type { JobActivity, TokenUsage } from "../types.js";
@@ -167,7 +166,7 @@ const MESSAGES = {
     cancel: "Cancel job",
     close: "Close details",
     running: "Running",
-    runningDuration: "Active",
+    runningDuration: "Act",
     elapsed: (seconds: string) => `Running ${seconds}s`,
     duration: (seconds: string) => `Duration ${seconds}s`,
     earlierRun: "Earlier run (no details)",
@@ -201,7 +200,7 @@ const MESSAGES = {
     },
     noRuns: "No runs recorded yet.",
     tableHeaders: ["Time", "Run", "Duration", "Quota"] as const,
-    events: { dispatch: "Dispatch", whip: "Whip", circuit_open: "Circuit open" } as Record<string, string>,
+    events: { dispatch: "Dispatch", whip: "Whip", circuit_open: "Blocked" } as Record<string, string>,
   },
 } as const;
 
@@ -671,7 +670,7 @@ function runEvent(run: Run) {
 }
 
 function runLabel(run: Run): string {
-  return normalizeRunTitle(run.title) ?? runEvent(run);
+  return currentLang === "en" ? runEvent(run) : run.title?.trim() || runEvent(run);
 }
 
 function runDuration(run: Run) {
@@ -918,6 +917,21 @@ function openRunDetail(anchor: HTMLTableRowElement, initialRun: Run, payload: Mo
   close.focus({ preventScroll: true });
 }
 
+function startRunTitleMarquee(button: HTMLButtonElement) {
+  const text = button.querySelector(".run-trigger-text");
+  if (!text) return;
+  const overflow = Math.ceil(text.scrollWidth - button.clientWidth);
+  if (overflow > 1) {
+    button.style.setProperty("--marquee-shift", `-${overflow + 4}px`);
+    button.style.setProperty("--marquee-duration", `${Math.max(1.2, (overflow + 4) / 28).toFixed(2)}s`);
+    button.dataset.marquee = "true";
+  }
+}
+
+function stopRunTitleMarquee(button: HTMLButtonElement) {
+  delete button.dataset.marquee;
+}
+
 function appendRunRow(body: HTMLTableSectionElement, run: Run, payload: MonitorPayload) {
   const running = isRunning(run);
   const row = body.insertRow();
@@ -925,9 +939,10 @@ function appendRunRow(body: HTMLTableSectionElement, run: Run, payload: MonitorP
     ? JSON.stringify([run.jobId, run.startedAt])
     : JSON.stringify([run.jobId, run.threadId, run.ts, run.event, run.status, run.durationMs]);
   row.insertCell().textContent = formatDate(running ? run.startedAt : run.ts);
-  const button = element("button", runLabel(run), "run-trigger");
+  const button = element("button", undefined, "run-trigger");
   button.type = "button";
   button.setAttribute("aria-haspopup", "dialog");
+  button.append(element("span", runLabel(run), "run-trigger-text"));
   if (!running && run.status === "failed") button.classList.add("run-failed");
   row.insertCell().append(button);
   const duration = row.insertCell();
@@ -942,15 +957,23 @@ function appendRunRow(body: HTMLTableSectionElement, run: Run, payload: MonitorP
   row.onclick = () => openRunDetail(row, run, payload);
   row.onpointerenter = (event) => {
     if (event.pointerType === "touch") return;
+    startRunTitleMarquee(button);
     if (detailAnchor === row) cancelDetailLeave();
     else showRunBrief(row, run);
   };
   row.onpointerleave = (event) => {
+    stopRunTitleMarquee(button);
     if (event.pointerType !== "touch" && detailAnchor === row) scheduleDetailLeave();
     hideRunBrief(row);
   };
-  button.onfocus = () => showRunBrief(row, run);
-  button.onblur = () => hideRunBrief(row);
+  button.onfocus = () => {
+    startRunTitleMarquee(button);
+    showRunBrief(row, run);
+  };
+  button.onblur = () => {
+    stopRunTitleMarquee(button);
+    hideRunBrief(row);
+  };
 }
 
 function renderRuns(payload: MonitorPayload) {

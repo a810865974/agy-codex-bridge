@@ -284,7 +284,7 @@ server.tool(
   "Delegate a structured coding or review task to local OpenAI Codex with file anchors, optional local verify auto-heal, and quota circuit breaking.",
   {
     task: z.string().min(1),
-    title: z.string().optional().describe("严格 2–4 个汉字的简短任务名，严禁超过 4 字（例：环形额度、修复点击、只读审阅）"),
+    title: z.string().optional().describe("2–4 个汉字的简短任务名（例：环形额度、修复点击、只读审阅）"),
     cwd: z.string().optional(),
     anchors: z
       .array(
@@ -407,7 +407,7 @@ server.tool(
   {
     thread_id: z.string().min(1),
     feedback: z.string().min(1),
-    title: z.string().optional().describe("严格 2–4 个汉字的简短任务名，严禁超过 4 字（例：环形额度、修复点击、只读审阅）"),
+    title: z.string().optional().describe("2–4 个汉字的简短任务名（例：环形额度、修复点击、只读审阅）"),
     verify_cmd: z.string().optional(),
     effort: z.enum(["low", "medium", "high", "ultra"]).optional(),
     force: z.boolean().optional(),
@@ -493,7 +493,7 @@ server.tool(
       })
       .finally(() => {
         job.turnId = undefined;
-        job.finishedAt = Date.now();
+        job.finishedAt ??= Date.now();
       });
     const card = await job.promise;
     return { content: [{ type: "text", text: formatL0Card(card) }] };
@@ -675,8 +675,6 @@ async function executeDispatchJob(
     const durationSec = Math.round((Date.now() - startedAt) / 1000);
     const cardStatus = resolveCardStatus(record.cancelRequested, turnResult.status, verifyResult?.passed);
 
-    record.status = cardStatus;
-
     const card: L0DigestCard = {
       status: cardStatus,
       round: record.round,
@@ -698,19 +696,21 @@ async function executeDispatchJob(
           : undefined,
     };
 
+    const postRunPercent = await readPostRunRemainingPercent(minRemainingPercent);
     record.card = card;
-    recordRun(record, card, await readPostRunRemainingPercent(minRemainingPercent));
+    recordRun(record, card, postRunPercent);
+    record.status = cardStatus;
     record.finishedAt = Date.now();
 
     return card;
   } catch (err) {
-    record.status = record.cancelRequested ? "cancelled" : "failed";
+    const failedStatus = record.cancelRequested ? "cancelled" : "failed";
     record.turnId = undefined;
     if (record.worktreePath) {
       cleanupWorktree(baseCwd, record.worktreePath);
     }
     const card: L0DigestCard = {
-      status: record.status,
+      status: failedStatus,
       round: record.round,
       maxRounds: record.maxWhips + 1,
       threadId: record.threadId || "none",
@@ -721,8 +721,10 @@ async function executeDispatchJob(
       autoHealCount: 0,
       artifacts: {},
     };
+    const postRunPercent = await readPostRunRemainingPercent(minRemainingPercent);
     record.card = card;
-    recordRun(record, card, await readPostRunRemainingPercent(minRemainingPercent));
+    recordRun(record, card, postRunPercent);
+    record.status = failedStatus;
     record.finishedAt = Date.now();
     return card;
   }
@@ -786,9 +788,11 @@ async function executeWhipRound(
         : undefined,
   };
 
-  record.status = cardStatus;
+  const postRunPercent = await readPostRunRemainingPercent(minRemainingPercent);
   record.card = card;
-  recordRun(record, card, await readPostRunRemainingPercent(minRemainingPercent));
+  recordRun(record, card, postRunPercent);
+  record.status = cardStatus;
+  record.finishedAt = Date.now();
   return card;
 }
 
