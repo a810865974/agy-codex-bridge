@@ -199,7 +199,7 @@ const MESSAGES = {
       codexLog: "Codex log",
     },
     noRuns: "No runs recorded yet.",
-    tableHeaders: ["Time", "Run", "Duration", "Quota"] as const,
+    tableHeaders: ["Time", "Run", "Dur", "Left"] as const,
     events: { dispatch: "Dispatch", whip: "Whip", circuit_open: "Blocked" } as Record<string, string>,
   },
 } as const;
@@ -922,9 +922,11 @@ function startRunTitleMarquee(button: HTMLButtonElement) {
   if (!text) return;
   const overflow = Math.ceil(text.scrollWidth - button.clientWidth);
   if (overflow > 1) {
-    button.style.setProperty("--marquee-shift", `-${overflow + 4}px`);
-    button.style.setProperty("--marquee-duration", `${Math.max(1.2, (overflow + 4) / 28).toFixed(2)}s`);
+    button.style.setProperty("--marquee-shift", `-${overflow + 2}px`);
+    button.style.setProperty("--marquee-duration", `${Math.max(0.6, (overflow + 2) / 36).toFixed(2)}s`);
     button.dataset.marquee = "true";
+  } else {
+    delete button.dataset.marquee;
   }
 }
 

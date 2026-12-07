@@ -445,6 +445,14 @@ button:focus-visible, a:focus-visible, .select-trigger:focus-visible,
 
 table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
 th, td { padding: 7px 8px; text-align: start; vertical-align: top; }
+th:not(:nth-child(2)), td:not(:nth-child(2)) {
+  width: 1%;
+  white-space: nowrap;
+}
+td:nth-child(2) {
+  width: 100%;
+  max-width: 0;
+}
 thead th {
   position: sticky;
   top: 0;
@@ -466,11 +474,11 @@ tbody tr:hover td, tbody tr:focus-within td { background: var(--color-background
   font: inherit;
 }
 .run-trigger {
-  display: inline-block;
-  max-width: 4.6em;
+  display: block;
+  width: 100%;
+  max-width: 100%;
   overflow: hidden;
   white-space: nowrap;
-  vertical-align: bottom;
 }
 .run-trigger-text {
   display: inline-block;
@@ -478,11 +486,8 @@ tbody tr:hover td, tbody tr:focus-within td { background: var(--color-background
   transition: transform 220ms ease;
 }
 .run-trigger[data-marquee="true"] .run-trigger-text {
-  animation: run-title-marquee var(--marquee-duration, 2s) linear 0.15s infinite alternate;
-}
-@keyframes run-title-marquee {
-  0%, 15% { transform: translateX(0); }
-  85%, 100% { transform: translateX(var(--marquee-shift, 0px)); }
+  transform: translateX(var(--marquee-shift, 0px));
+  transition: transform var(--marquee-duration, 1.2s) linear 0.12s;
 }
 .run-trigger.run-failed { color: var(--color-text-danger, var(--bad)); font-weight: 650; }
 
@@ -534,5 +539,5 @@ tbody tr:hover td, tbody tr:focus-within td { background: var(--color-background
 
 @media (prefers-reduced-motion: reduce) {
   .ui-tooltip, .run-detail, #quota-ring-fill { transition: none; }
-  .run-trigger[data-marquee="true"] .run-trigger-text { animation: none; }
+  .run-trigger-text, .run-trigger[data-marquee="true"] .run-trigger-text { transition: none; }
 }
