@@ -23,6 +23,7 @@ import type {
   WhipInput,
 } from "./types.js";
 import {
+  archiveOldArtifacts,
   formatL0Card,
   runVerifyCommand,
   writeArtifacts,
@@ -36,6 +37,25 @@ import {
 
 const jobs = new Map<string, JobRecord>();
 const threadToJob = new Map<string, JobRecord>();
+const lastArtifactArchiveChecks = new Map<string, number>();
+
+function maybeArchiveRunArtifacts(baseCwd: string, worktreePath?: string): void {
+  const nowMs = Date.now();
+  const activeIds = new Set<string>();
+  for (const job of jobs.values()) {
+    // Cancellation changes the status before the executing round has finished.
+    if (job.status !== "running" && job.finishedAt !== undefined) continue;
+    activeIds.add(job.jobId);
+    if (job.threadId) activeIds.add(job.threadId);
+  }
+  for (const cwd of new Set(worktreePath ? [baseCwd, worktreePath] : [baseCwd])) {
+    const key = process.platform === "win32" ? cwd.toLowerCase() : cwd;
+    const lastCheck = lastArtifactArchiveChecks.get(key);
+    if (lastCheck !== undefined && nowMs - lastCheck < 60 * 60 * 1000) continue;
+    lastArtifactArchiveChecks.set(key, nowMs);
+    archiveOldArtifacts(cwd, activeIds, nowMs);
+  }
+}
 
 function countActiveWorktrees(): number {
   return Array.from(jobs.values()).filter(
@@ -295,7 +315,7 @@ server.tool(
         })
       )
       .optional(),
-    verify_cmd: z.string().optional(),
+    verify_cmd: z.string().optional().describe("本地验收命令（Windows 下由 cmd.exe 执行，多命令用 && 连接，勿用 PowerShell 语法）"),
     auto_heal: z.union([z.literal(0), z.literal(1)]).optional(),
     effort: z.enum(["low", "medium", "high", "ultra"]).optional(),
     sandbox: z.enum(["read-only", "workspace-write", "full-access"]).optional(),
@@ -408,7 +428,7 @@ server.tool(
     thread_id: z.string().min(1),
     feedback: z.string().min(1),
     title: z.string().optional().describe("2–4 个汉字的简短任务名（例：环形额度、修复点击、只读审阅）"),
-    verify_cmd: z.string().optional(),
+    verify_cmd: z.string().optional().describe("本地验收命令（Windows 下由 cmd.exe 执行，多命令用 && 连接，勿用 PowerShell 语法）"),
     effort: z.enum(["low", "medium", "high", "ultra"]).optional(),
     force: z.boolean().optional(),
     timeout_sec: z.number().int().positive().max(1800).optional(),
@@ -494,6 +514,7 @@ server.tool(
       .finally(() => {
         job.turnId = undefined;
         job.finishedAt ??= Date.now();
+        maybeArchiveRunArtifacts(job.cwd, job.worktreePath);
       });
     const card = await job.promise;
     return { content: [{ type: "text", text: formatL0Card(card) }] };
@@ -643,7 +664,7 @@ async function executeDispatchJob(
 
     const prevTree = captureGitTree(
       workCwd,
-      path.join(workCwd, ".codex-runs", record.jobId, "tree0.idx")
+      path.join(workCwd, ".codex-runs", "active", record.jobId, "tree0.idx")
     );
 
     const { turnResult, verifyResult, autoHealCount, extraLog, healSummary } = await runJobRound({
@@ -657,7 +678,7 @@ async function executeDispatchJob(
 
     const currTree = captureGitTree(
       workCwd,
-      path.join(workCwd, ".codex-runs", record.jobId, "tree1.idx")
+      path.join(workCwd, ".codex-runs", "active", record.jobId, "tree1.idx")
     );
     if (currTree) {
       record.lastTreeHash = currTree;
@@ -727,6 +748,8 @@ async function executeDispatchJob(
     record.status = failedStatus;
     record.finishedAt = Date.now();
     return card;
+  } finally {
+    maybeArchiveRunArtifacts(baseCwd, record.worktreePath);
   }
 }
 
@@ -751,7 +774,7 @@ async function executeWhipRound(
 
   const currTree = captureGitTree(
     workCwd,
-    path.join(workCwd, ".codex-runs", record.jobId, `tree${record.round}.idx`)
+    path.join(workCwd, ".codex-runs", "active", record.jobId, `tree${record.round}.idx`)
   );
   if (currTree) {
     record.lastTreeHash = currTree;
@@ -857,7 +880,7 @@ async function runVerifyWithAutoHeal(
 
   if (!verifyResult.passed && args.autoHeal === 1 && record.sandbox !== "read-only" && !record.cancelRequested) {
     const { failureKind } = verifyResult;
-    if (failureKind === "timeout" || failureKind === "spawn" || failureKind === "buffer") {
+    if (failureKind === "timeout" || failureKind === "spawn" || failureKind === "buffer" || failureKind === "env") {
       return {
         verifyResult,
         autoHealCount,

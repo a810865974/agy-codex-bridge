@@ -95,6 +95,9 @@ export function buildAnchoredPrompt(
     parts.push("Target file anchors (read these directly instead of rescanning the repo):", ...anchorLines);
   }
   if (verifyCmd) {
+    if (normalized.length > 0) {
+      parts.push("Edit directly from the anchored ranges. Keep reads focused and let the bridge run the full verification command locally.");
+    }
     parts.push(
       `Acceptance check: \`${verifyCmd}\`. The bridge runs this full check locally at zero token cost after edits. Avoid re-running the full suite repeatedly. Run targeted checks as needed.`
     );

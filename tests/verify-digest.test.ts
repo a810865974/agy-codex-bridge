@@ -1,13 +1,23 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import {
+  archiveOldArtifacts,
   computeErrorHash,
   formatFailureExcerpt,
   formatL0Card,
   runVerifyCommand,
   stripAnsiAndProgress,
+  writeArtifacts,
 } from "../src/verify-digest.js";
+
+function tempCwd(t: TestContext): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-bridge-runs-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
 
 test("strips ANSI codes and carriage-return progress noise", () => {
   const dirty = "\x1B[31mError:\x1B[0m failed\r\nDownloading 10%\rDownloading 100%\nDone";
@@ -62,9 +72,18 @@ test("classifies verification command failures and leaves successful runs unclas
     assert.equal(result.failureKind, undefined);
   });
   await t.test("nonzero exit", async () => {
-    const result = await runNode("process.exit(7)");
+    const result = await runNode("console.error('src/file.ts:42 TS2322'); process.exit(7)");
     assert.equal(result.failureKind, "exit");
     assert.equal(result.exitCode, 7);
+  });
+
+  await t.test("shell and CLI invocation errors", async () => {
+    for (const message of ["Missing script: build", "tool is not recognized as an internal or external command",
+      "command not found", "The syntax of the command is incorrect", "tool was unexpected at this time"]) {
+      const result = await runNode(`console.error('${message}'); process.exit(1)`);
+      assert.equal(result.failureKind, "env", message);
+      assert.equal(result.passed, false);
+    }
   });
   await t.test("timeout", async () => {
     const result = await runNode("setTimeout(() => {}, 300)", process.cwd(), 0.03);
@@ -78,6 +97,52 @@ test("classifies verification command failures and leaves successful runs unclas
     const result = await runNode("process.stdout.write('x'.repeat(6 * 1024 * 1024))");
     assert.equal(result.failureKind, "buffer");
   });
+});
+
+test("writes full verification artifacts to the sanitized active run directory", (t) => {
+  const cwd = tempCwd(t);
+  const dir = path.join(cwd, ".codex-runs", "active", "thread_1");
+  const artifacts = writeArtifacts(cwd, "thread/1", 2, { patchText: "patch", verifyLog: "verify", codexLog: "codex" });
+  assert.deepEqual(artifacts, {
+    diffPath: path.join(dir, "r2.delta.patch"),
+    verifyLogPath: path.join(dir, "r2.verify.log"),
+    codexLogPath: path.join(dir, "r2.codex.log"),
+  });
+  assert.equal(fs.readFileSync(artifacts.diffPath!, "utf8"), "patch");
+  assert.equal(fs.readFileSync(artifacts.verifyLogPath!, "utf8"), "verify");
+  assert.equal(fs.readFileSync(artifacts.codexLogPath!, "utf8"), "codex");
+});
+
+test("archives expired active and legacy runs while protecting running and recent runs", (t) => {
+  const cwd = tempCwd(t);
+  const root = path.join(cwd, ".codex-runs");
+  const active = path.join(root, "active");
+  const archive = path.join(root, "archive");
+  const now = Date.UTC(2026, 1, 9);
+  const cutoff = now - 7 * 24 * 60 * 60 * 1000;
+  const runDir = (parent: string, name: string, content: string, mtime: number) => {
+    const dir = path.join(parent, name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "run.log"), content);
+    fs.utimesSync(dir, new Date(mtime), new Date(mtime));
+    return dir;
+  };
+  const expired = runDir(active, "old", "active run", cutoff - 1000);
+  const legacy = runDir(root, "old", "legacy run", cutoff - 1000);
+  const existing = runDir(archive, "old", "existing archive", cutoff - 1000);
+  const running = runDir(active, "thread_1", "running", cutoff - 1000);
+  const runningLegacy = runDir(root, "job_1", "running legacy", cutoff - 1000);
+  const boundary = runDir(active, "boundary", "cutoff", cutoff);
+  const recent = runDir(active, "recent", "recent", now);
+
+  const activeIds = new Set(["thread/1", "job_1"]);
+  assert.equal(archiveOldArtifacts(cwd, activeIds, now), 2);
+  assert.equal(archiveOldArtifacts(cwd, activeIds, now), 0);
+  for (const dir of [running, runningLegacy, boundary, recent]) assert.ok(fs.existsSync(dir));
+  for (const dir of [expired, legacy]) assert.equal(fs.existsSync(dir), false);
+  assert.equal(fs.readFileSync(path.join(existing, "run.log"), "utf8"), "existing archive");
+  assert.deepEqual(fs.readdirSync(archive).map((name) => fs.readFileSync(path.join(archive, name, "run.log"), "utf8")).sort(),
+    ["active run", "existing archive", "legacy run"]);
 });
 
 test("computes identical error hashes when only timings or line numbers differ", () => {
@@ -103,7 +168,7 @@ test("enforces <= 3000 character hard cap on L0 digest card", () => {
       patchText: "",
     },
     autoHealCount: 0,
-    artifacts: { diffPath: "C:/repo/.codex-runs/thr_abc/r1.delta.patch" },
+    artifacts: { diffPath: "C:/repo/.codex-runs/active/thr_abc/r1.delta.patch" },
   });
 
   assert.ok(card.length <= 3000);

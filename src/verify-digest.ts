@@ -6,6 +6,7 @@ import type { L0DigestCard, VerifyResult } from "./types.js";
 
 const L0_MAX_CHARS = 3000;
 const VERIFY_EXCERPT_MAX_CHARS = 800;
+const SHELL_INVOCATION_ERROR = /\bMissing script:|is not recognized as an internal or external command|\bcommand not found\b|The syntax of the command is incorrect|was unexpected at this time/i;
 const DIAGNOSTIC_LOCATION = /\S+\.[a-zA-Z0-9]+:\d+|\(\d+,\d+\)|\bTS\d{4}\b/;
 const DIAGNOSTIC_MARKER = /(?:^|\s)(?:FAIL|ERROR|AssertionError|TypeError|SyntaxError|ReferenceError|not ok\b|✖|×)/i;
 
@@ -92,7 +93,7 @@ export function runVerifyCommand(command: string, cwd: string, timeoutSec = 120)
           if (error.killed) failureKind = "timeout";
           else if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") failureKind = "buffer";
           else if (typeof code === "string") failureKind = "spawn";
-          else failureKind = "exit";
+          else failureKind = SHELL_INVOCATION_ERROR.test(fullOutput) ? "env" : "exit";
         }
         const exitCode = typeof code === "number" ? code : passed ? 0 : 1;
         const excerpt = passed
@@ -114,14 +115,14 @@ export function runVerifyCommand(command: string, cwd: string, timeoutSec = 120)
   });
 }
 
-/** Writes full diff/verify/codex logs to `.codex-runs/<threadId>/` for on-demand `read_file`. */
+/** Writes full diff/verify/codex logs to `.codex-runs/active/<threadId>/` for on-demand `read_file`. */
 export function writeArtifacts(
   cwd: string,
   threadId: string,
   round: number,
   data: { patchText?: string; verifyLog?: string; codexLog?: string }
 ): { diffPath?: string; verifyLogPath?: string; codexLogPath?: string } {
-  const dir = path.join(cwd, ".codex-runs", sanitizeId(threadId));
+  const dir = path.join(cwd, ".codex-runs", "active", sanitizeId(threadId));
   fs.mkdirSync(dir, { recursive: true });
 
   const artifacts: { diffPath?: string; verifyLogPath?: string; codexLogPath?: string } = {};
@@ -143,6 +144,50 @@ export function writeArtifacts(
   }
 
   return artifacts;
+}
+
+/** Moves expired run directories out of active storage, including legacy runs. */
+export function archiveOldArtifacts(
+  cwd: string,
+  activeIds?: ReadonlySet<string>,
+  nowMs = Date.now(),
+  retentionMs = 7 * 24 * 60 * 60 * 1000
+): number {
+  const root = path.join(cwd, ".codex-runs");
+  const archive = path.join(root, "archive");
+  const nameKey = (name: string) => process.platform === "win32" ? name.toLowerCase() : name;
+  const protectedNames = new Set(Array.from(activeIds ?? [], (id) => nameKey(sanitizeId(id))));
+  const cutoff = nowMs - retentionMs;
+  let count = 0;
+
+  for (const parent of [path.join(root, "active"), root]) {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(parent, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const name = nameKey(entry.name);
+      if (!entry.isDirectory() || protectedNames.has(name) ||
+        (parent === root && (name === "active" || name === "archive"))) continue;
+
+      const source = path.join(parent, entry.name);
+      try {
+        if (fs.statSync(source).mtimeMs >= cutoff) continue;
+        fs.mkdirSync(archive, { recursive: true });
+        let destination = path.join(archive, entry.name);
+        while (fs.lstatSync(destination, { throwIfNoEntry: false })) {
+          destination = path.join(archive, `${entry.name}-${crypto.randomUUID()}`);
+        }
+        fs.renameSync(source, destination);
+        count++;
+      } catch {
+        // A missing or locked run can be skipped and retried on a later sweep.
+      }
+    }
+  }
+  return count;
 }
 
 /** Formats the L0 digest card returned to Antigravity, strictly capped at `<= 3000` chars. */

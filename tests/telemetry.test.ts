@@ -12,7 +12,14 @@ function tempStore(t: TestContext): TelemetryStore {
   return new TelemetryStore(path.join(dir, "telemetry.jsonl"));
 }
 
-function run(ts: number, status = "completed"): TelemetryEntry {
+const TEST_START = Date.now() - 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function run(offset: number, status = "completed"): TelemetryEntry {
+  return entryAt(TEST_START + offset, status);
+}
+
+function entryAt(ts: number, status = "completed"): TelemetryEntry {
   return { ts, status, event: "dispatch", effort: "medium", sandbox: "read-only", durationMs: 50,
     autoHealCount: 0, minRemainingPercent: null };
 }
@@ -93,4 +100,98 @@ test("uses a 15-run default page and caps the saved task and summary", (t) => {
   assert.equal(page.hasMore, true);
   assert.deepEqual(page.items[0], { ...entry, task: "a".repeat(2000), resultSummary: "b".repeat(2000) });
   assert.deepEqual(store.getEntriesPage(15).items, [run(0)]);
+});
+
+test("archives expired telemetry by UTC month and keeps the cutoff in active reads", (t) => {
+  const store = tempStore(t);
+  const now = Date.UTC(2026, 1, 9);
+  const oldJanuary = entryAt(Date.UTC(2026, 0, 31));
+  const oldFebruary = entryAt(now - 7 * DAY_MS - 1);
+  const boundary = { ...entryAt(now - 7 * DAY_MS), minRemainingPercent: 80 };
+  const recent = { ...entryAt(now), minRemainingPercent: 72 };
+  const archived = entryAt(Date.UTC(2026, 0, 1));
+  const jsonl = (...entries: TelemetryEntry[]) => entries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
+  const archiveDir = path.join(path.dirname(store.filePath), "archive");
+  fs.mkdirSync(archiveDir);
+  fs.writeFileSync(path.join(archiveDir, "telemetry-2026-01.jsonl"), JSON.stringify(archived));
+  fs.writeFileSync(store.filePath, jsonl(oldJanuary, boundary, oldFebruary, recent));
+
+  t.mock.method(Date, "now", () => now);
+  assert.equal(store.archiveOldEntries(), 2);
+  assert.equal(store.archiveOldEntries(), 0);
+  assert.equal(fs.readFileSync(path.join(archiveDir, "telemetry-2026-01.jsonl"), "utf8"), jsonl(archived, oldJanuary));
+  assert.equal(fs.readFileSync(path.join(archiveDir, "telemetry-2026-02.jsonl"), "utf8"), jsonl(oldFebruary));
+  assert.equal(fs.readFileSync(store.filePath, "utf8"), jsonl(boundary, recent));
+  assert.deepEqual(store.getRecentEntries(), [recent, boundary]);
+  assert.deepEqual(store.getRollingConsumption(now, 90 * DAY_MS), { runCount: 2, percentDrop: 8 });
+});
+
+test("migrates the default legacy log once and archives from the sibling directory", (t) => {
+  const home = path.dirname(tempStore(t).filePath);
+  t.mock.method(os, "homedir", () => home);
+  const config = path.join(home, ".gemini", "config");
+  const legacy = path.join(config, "codex-bridge-telemetry.jsonl");
+  const old = entryAt(Date.UTC(2000, 0, 1));
+  const recent = run(1);
+  fs.mkdirSync(config, { recursive: true });
+  fs.writeFileSync(legacy, `${JSON.stringify(old)}\n${JSON.stringify(recent)}\n`);
+
+  const root = path.join(config, "codex-bridge-logs");
+  const active = path.join(root, "active", "telemetry.jsonl");
+  assert.deepEqual(new TelemetryStore(active).getRecentEntries(), []);
+  assert.equal(fs.existsSync(active), false);
+
+  const store = new TelemetryStore();
+  assert.equal(store.filePath, active);
+  assert.deepEqual(store.getRecentEntries(), [recent]);
+  assert.deepEqual(new TelemetryStore().getRecentEntries(), [recent]);
+  assert.equal(fs.readFileSync(path.join(root, "archive", "telemetry-2000-01.jsonl"), "utf8"), `${JSON.stringify(old)}\n`);
+});
+
+test("checks retention on record and throttles subsequent checks for an hour", (t) => {
+  const store = tempStore(t);
+  const hour = 60 * 60 * 1000;
+  let now = Date.UTC(2026, 1, 9);
+  t.mock.method(Date, "now", () => now);
+  const first = entryAt(now - 7 * DAY_MS - 1);
+  const second = entryAt(now - 7 * DAY_MS - 2);
+  const recent = entryAt(now);
+  const archived = path.join(path.dirname(store.filePath), "archive", "telemetry-2026-02.jsonl");
+
+  store.record(first);
+  assert.equal(fs.readFileSync(store.filePath, "utf8"), "");
+  store.record(second);
+  now += hour - 1;
+  assert.deepEqual(store.getRecentEntries(), [second]);
+  now++;
+  store.record(recent);
+  assert.deepEqual(store.getRecentEntries(), [recent]);
+  assert.equal(fs.readFileSync(archived, "utf8"), `${JSON.stringify(first)}\n${JSON.stringify(second)}\n`);
+});
+
+test("reuses cached active telemetry until mtime or size changes", (t) => {
+  const store = tempStore(t);
+  const now = TEST_START + 1000;
+  const initialMtime = new Date(now - 2000);
+  fs.writeFileSync(store.filePath, `${JSON.stringify(run(1))}\n`);
+  fs.utimesSync(store.filePath, initialMtime, initialMtime);
+
+  const read = t.mock.method(fs, "readFileSync");
+  const parse = t.mock.method(JSON, "parse");
+  assert.deepEqual(store.getRecentEntries(), [run(1)]);
+  assert.deepEqual(store.getRollingConsumption(now), { runCount: 1, percentDrop: 0 });
+  assert.deepEqual(store.getRecentEntries(), [run(1)]);
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal(parse.mock.callCount(), 1);
+
+  fs.appendFileSync(store.filePath, `${JSON.stringify(run(2))}\n`);
+  fs.utimesSync(store.filePath, initialMtime, initialMtime);
+  assert.deepEqual(store.getRecentEntries(), [run(2), run(1)]);
+  assert.equal(read.mock.callCount(), 2);
+
+  fs.writeFileSync(store.filePath, `${JSON.stringify(run(1))}\n${JSON.stringify(run(3))}\n`);
+  fs.utimesSync(store.filePath, new Date(now), new Date(now));
+  assert.deepEqual(store.getRecentEntries(), [run(3), run(1)]);
+  assert.equal(read.mock.callCount(), 3);
+  assert.equal(parse.mock.callCount(), 5);
 });
