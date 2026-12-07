@@ -529,15 +529,21 @@ function showStatus(key: StatusKey) {
   showMessage(t()[key], key);
 }
 
+function formatDateParts(ms: number): { date: string; time: string; full: string } | null {
+  const timestamp = new Date(ms);
+  if (!Number.isFinite(timestamp.getTime())) return null;
+  const yy = String(timestamp.getFullYear()).slice(-2);
+  const m = timestamp.getMonth() + 1;
+  const d = timestamp.getDate();
+  const hh = String(timestamp.getHours()).padStart(2, "0");
+  const mm = String(timestamp.getMinutes()).padStart(2, "0");
+  const date = `${yy}/${m}/${d}`;
+  const time = `${hh}:${mm}`;
+  return { date, time, full: `${date} ${time}` };
+}
+
 function formatDate(ms: number) {
-  const date = new Date(ms);
-  if (!Number.isFinite(date.getTime())) return t().unknown;
-  const yy = String(date.getFullYear()).slice(-2);
-  const m = date.getMonth() + 1;
-  const d = date.getDate();
-  const hh = String(date.getHours()).padStart(2, "0");
-  const mm = String(date.getMinutes()).padStart(2, "0");
-  return `${yy}/${m}/${d} ${hh}:${mm}`;
+  return formatDateParts(ms)?.full ?? t().unknown;
 }
 
 function formatNumber(value: number) {
@@ -944,7 +950,16 @@ function appendRunRow(body: HTMLTableSectionElement, run: Run, payload: MonitorP
   row.dataset.runKey = running
     ? JSON.stringify([run.jobId, run.startedAt])
     : JSON.stringify([run.jobId, run.threadId, run.ts, run.event, run.status, run.durationMs]);
-  row.insertCell().textContent = formatDate(running ? run.startedAt : run.ts);
+  const timeCell = row.insertCell();
+  const parts = formatDateParts(running ? run.startedAt : run.ts);
+  if (parts) {
+    timeCell.dataset.fullTime = parts.full;
+    const time = element("span", undefined, "run-time");
+    time.append(element("span", parts.date, "run-date"), element("span", parts.time, "run-clock"));
+    timeCell.append(time);
+  } else {
+    timeCell.textContent = t().unknown;
+  }
   const button = element("button", undefined, "run-trigger");
   button.type = "button";
   button.setAttribute("aria-haspopup", "dialog");
@@ -1017,8 +1032,8 @@ function measureRunsBounds(table: HTMLTableElement) {
     Math.max(measure(headers[3]), measure("99%")) + cellExtra,
   ];
   const fullW: RunsColumns = [...minW];
-  for (const cell of table.querySelectorAll("tbody td:nth-child(1)")) {
-    fullW[0] = Math.max(fullW[0], measure(cell.textContent ?? "") + cellExtra);
+  for (const cell of table.querySelectorAll<HTMLTableCellElement>("tbody td:nth-child(1)")) {
+    fullW[0] = Math.max(fullW[0], measure(cell.dataset.fullTime ?? cell.textContent ?? "") + cellExtra);
   }
   for (const title of table.querySelectorAll(".run-trigger-text")) {
     fullW[1] = Math.max(fullW[1], title.scrollWidth + cellExtra);
@@ -1112,6 +1127,11 @@ function layoutRunsTable(reset = false) {
   const { minW, fullW } = measureRunsBounds(table);
   const cols = computeRunsColumns(totalWidth, minW, fullW, reset ? null : runsColState, currentLang);
   columns.forEach((col, i) => { col.style.width = `${cols[i].toFixed(2)}px`; });
+  if (cols[0] < fullW[0] - 0.5) {
+    table.dataset.compactTime = "true";
+  } else {
+    delete table.dataset.compactTime;
+  }
   runsColState = { lang: currentLang, width: totalWidth, cols };
   for (const button of table.querySelectorAll<HTMLButtonElement>(".run-trigger[data-marquee='true']")) {
     startRunTitleMarquee(button);
