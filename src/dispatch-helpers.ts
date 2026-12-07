@@ -2,6 +2,21 @@ import type { CodexModel } from "./codex-rpc.js";
 import type { EffortLevel, FileAnchor, TokenUsage } from "./types.js";
 
 const EFFORT_LEVELS: EffortLevel[] = ["low", "medium", "high", "ultra"];
+const titleSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+export function normalizeRunTitle(raw?: string): string | undefined {
+  const title = raw?.trim().replace(/\s+/g, " ");
+  if (!title) return undefined;
+
+  let width = 0;
+  let normalized = "";
+  for (const { segment } of titleSegmenter.segment(title)) {
+    width += /[^\x00-\x7f]/.test(segment) ? 2 : 1;
+    if (width > 8) break;
+    normalized += segment;
+  }
+  return normalized.trimEnd();
+}
 
 export function diffTokenUsage(curr?: TokenUsage, prev?: TokenUsage): TokenUsage | undefined {
   if (!curr || !prev) return curr;

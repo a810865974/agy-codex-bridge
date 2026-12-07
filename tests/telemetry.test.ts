@@ -53,7 +53,7 @@ test("round-trips trimmed and capped titles alongside legacy runs", (t) => {
   fs.appendFileSync(store.filePath, `${JSON.stringify({ ...run(40), title: 123 })}\n`, "utf8");
 
   assert.deepEqual(new TelemetryStore(store.filePath).getRecentEntries(), [
-    { ...run(30), title: "abcdefghijklmnopqrstuvwx" },
+    { ...run(30), title: "abcdefgh" },
     { ...run(20), title },
     legacy,
   ]);

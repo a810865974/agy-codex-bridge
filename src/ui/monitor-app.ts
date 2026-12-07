@@ -1,5 +1,6 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
 import { z } from "zod/v4";
+import { normalizeRunTitle } from "../dispatch-helpers.js";
 import type { MonitorPayload } from "../mcp-server.js";
 import type { BridgeSettings, DispatchMode } from "../settings.js";
 import type { JobActivity, TokenUsage } from "../types.js";
@@ -50,7 +51,7 @@ const MESSAGES = {
     writeSandboxWorkspace: "工作区沙箱",
     planLabel: "套餐类型",
     creditsLabel: "重置券",
-    resetLabel: "下次周期刷新",
+    resetLabel: "周额度重置",
     recentRunsTitle: "运行记录",
     formatQuotaDrop: (pct: string) => `消耗 ${pct}%`,
     completedCount: (count: string) => `已完成 ${count}`,
@@ -142,7 +143,7 @@ const MESSAGES = {
     writeSandboxWorkspace: "Workspace",
     planLabel: "Plan",
     creditsLabel: "Reset credits",
-    resetLabel: "Next cycle reset",
+    resetLabel: "Weekly reset",
     recentRunsTitle: "Runs",
     formatQuotaDrop: (pct: string) => `Drop ${pct}%`,
     completedCount: (count: string) => `${count} done`,
@@ -557,7 +558,6 @@ function renderQuota(quota: MonitorPayload["quota"]) {
   quotaRingFill.dataset.level = primary ? level(remaining) : "neutral";
   quotaRingFill.style.strokeDashoffset = String(100 - remaining);
   setText("quota-percent", primary ? `${formatNumber(remaining)}%` : "—");
-  setText("quota-window-label", primary ? windowLabel(primary.label) : strings.unknown);
   setText("quota-reset", primary && primary.resetsAt > 0
     ? formatDate(primary.resetsAt * 1000)
     : strings.resetUnavailable);
@@ -671,7 +671,7 @@ function runEvent(run: Run) {
 }
 
 function runLabel(run: Run): string {
-  return run.title?.trim() || runEvent(run);
+  return normalizeRunTitle(run.title) ?? runEvent(run);
 }
 
 function runDuration(run: Run) {

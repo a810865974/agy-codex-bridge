@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { normalizeRunTitle } from "./dispatch-helpers.js";
 import type { TelemetryEntry, TokenUsage } from "./types.js";
 
 const DEFAULT_TELEMETRY_PATH = path.join(
@@ -30,7 +31,7 @@ export class TelemetryStore {
       const { task, resultSummary } = entry;
       fs.appendFileSync(this.filePath, `${JSON.stringify({
         ...entry,
-        title: entry.title?.trim().slice(0, 24),
+        title: normalizeRunTitle(entry.title),
         task: task?.slice(0, 2000),
         resultSummary: resultSummary?.slice(0, 2000),
       })}\n`, "utf8");

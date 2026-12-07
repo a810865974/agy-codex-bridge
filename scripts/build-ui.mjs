@@ -50,7 +50,6 @@ const html = `<!doctype html>
             </svg>
             <div class="quota-ring-text">
               <strong id="quota-percent"></strong>
-              <span id="quota-window-label"></span>
             </div>
           </div>
           <dl class="quota-facts">
@@ -63,7 +62,7 @@ const html = `<!doctype html>
               <dd id="credits"></dd>
             </div>
             <div class="quota-reset">
-              <dt id="quota-reset-label">下次周期刷新</dt>
+              <dt id="quota-reset-label">周额度重置</dt>
               <dd id="quota-reset"></dd>
             </div>
           </dl>

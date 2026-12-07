@@ -6,9 +6,36 @@ import {
   diffTokenUsage,
   downgradeHealEffort,
   normalizeAnchors,
+  normalizeRunTitle,
   resolveSupportedEffort,
 } from "../src/dispatch-helpers.js";
 import type { FileAnchor, TokenUsage } from "../src/types.js";
+
+test("limits run titles to four CJK characters", () => {
+  assert.equal(normalizeRunTitle("环形额度"), "环形额度");
+  assert.equal(normalizeRunTitle("重置券对齐"), "重置券对");
+  assert.equal(normalizeRunTitle("圆环排版讨论"), "圆环排版");
+});
+
+test("counts mixed and ASCII run titles by display width", () => {
+  assert.equal(normalizeRunTitle("UI修复"), "UI修复");
+  assert.equal(normalizeRunTitle("UI修复完毕"), "UI修复完");
+  assert.equal(normalizeRunTitle("123456789"), "12345678");
+  assert.equal(normalizeRunTitle(" \tUI \n 修复  "), "UI 修复");
+  assert.equal(normalizeRunTitle("1234567 修复"), "1234567");
+});
+
+test("preserves whole grapheme clusters when truncating run titles", () => {
+  assert.equal(normalizeRunTitle("123456👩‍💻X"), "123456👩‍💻");
+  assert.equal(normalizeRunTitle("1234567👩‍💻"), "1234567");
+  assert.equal(normalizeRunTitle("123456e\u0301X"), "123456e\u0301");
+});
+
+test("omits missing or blank run titles", () => {
+  assert.equal(normalizeRunTitle(), undefined);
+  assert.equal(normalizeRunTitle(""), undefined);
+  assert.equal(normalizeRunTitle(" \t\n "), undefined);
+});
 
 const priorUsage: TokenUsage = {
   inputTokens: 120, cachedInputTokens: 40, outputTokens: 30, reasoningOutputTokens: 10, totalTokens: 150,

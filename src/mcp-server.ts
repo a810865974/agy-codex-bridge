@@ -8,7 +8,7 @@ import { z } from "zod";
 import { discoverCodexBinary } from "./binary-discovery.js";
 import { CodexConfigStore, type CodexEffort } from "./codex-config.js";
 import { CodexRpcClient, type CodexModel } from "./codex-rpc.js";
-import { buildAnchoredPrompt, diffTokenUsage, downgradeHealEffort, resolveSupportedEffort } from "./dispatch-helpers.js";
+import { buildAnchoredPrompt, diffTokenUsage, downgradeHealEffort, normalizeRunTitle, resolveSupportedEffort } from "./dispatch-helpers.js";
 import { QuotaGuard, YELLOW_WORKTREE_BLOCK_REASON } from "./quota-guard.js";
 import { SettingsStore, type DefaultEffortSetting } from "./settings.js";
 import { TelemetryStore } from "./telemetry.js";
@@ -284,7 +284,7 @@ server.tool(
   "Delegate a structured coding or review task to local OpenAI Codex with file anchors, optional local verify auto-heal, and quota circuit breaking.",
   {
     task: z.string().min(1),
-    title: z.string().optional(),
+    title: z.string().optional().describe("严格 2–4 个汉字的简短任务名，严禁超过 4 字（例：环形额度、修复点击、只读审阅）"),
     cwd: z.string().optional(),
     anchors: z
       .array(
@@ -370,7 +370,7 @@ server.tool(
       event: "dispatch",
       model: dispatch.model ?? cachedModels.find((model) => model.isDefault)?.id ?? null,
       task: dispatch.task,
-      title: dispatch.title?.trim().slice(0, 24),
+      title: normalizeRunTitle(dispatch.title),
       cwd: baseCwd,
       worktreeRequested,
       round: 1,
@@ -407,7 +407,7 @@ server.tool(
   {
     thread_id: z.string().min(1),
     feedback: z.string().min(1),
-    title: z.string().optional(),
+    title: z.string().optional().describe("严格 2–4 个汉字的简短任务名，严禁超过 4 字（例：环形额度、修复点击、只读审阅）"),
     verify_cmd: z.string().optional(),
     effort: z.enum(["low", "medium", "high", "ultra"]).optional(),
     force: z.boolean().optional(),
@@ -470,7 +470,7 @@ server.tool(
     job.round = nextRound;
     job.event = "whip";
     job.task = input.feedback;
-    job.title = input.title?.trim().slice(0, 24);
+    job.title = normalizeRunTitle(input.title);
     job.startedAt = Date.now();
     job.effort = decision.effectiveEffort;
     job.status = "running";
