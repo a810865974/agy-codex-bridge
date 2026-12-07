@@ -28,7 +28,7 @@ const MESSAGES = {
     langToggle: "EN",
     langToggleAria: "Switch to English",
     refresh: "刷新",
-    quotaTitle: "额度熔断器",
+    quotaTitle: "Codex 调度台",
     dispatchModeLabel: "派发策略",
     dispatchModes: {
       auto: { label: "智能自动", hint: "小改由 Antigravity 完成，中等及复杂编码交给 Codex。" },
@@ -50,6 +50,7 @@ const MESSAGES = {
     writeSandboxWorkspace: "工作区沙箱",
     planLabel: "套餐类型",
     creditsLabel: "重置券",
+    resetLabel: "下次周期刷新",
     recentRunsTitle: "运行记录",
     formatQuotaDrop: (pct: string) => `消耗 ${pct}%`,
     completedCount: (count: string) => `已完成 ${count}`,
@@ -67,19 +68,9 @@ const MESSAGES = {
     fileViewerUnavailable: "当前视图不支持打开文件预览。",
     artifactOpenError: "无法打开该工件文件。",
     unknown: "未知",
-    quotaUnavailable: "当前无法获取额度信息。",
-    noWindows: "未返回速率限制窗口。",
     resetUnavailable: "重置时间不可用",
     windowLabels: { week: "周额度", "5h": "5 小时" } as Record<string, string>,
-    guardLabels: {
-      GREEN: "GREEN 正常",
-      YELLOW: "YELLOW 降档",
-      RED: "RED 熔断",
-      UNKNOWN: "UNKNOWN 未知",
-    } as Record<string, string>,
-    formatWindowLabel: (label: string) => label,
     formatResetAt: (time: string) => `${time} 重置`,
-    formatPacing: (warning: string) => `24 小时消耗预警 · ${warning}`,
     cancel: "取消任务",
     close: "关闭详情",
     running: "运行中",
@@ -129,7 +120,7 @@ const MESSAGES = {
     langToggle: "中文",
     langToggleAria: "切换到中文",
     refresh: "Refresh",
-    quotaTitle: "Quota Guard",
+    quotaTitle: "Codex Console",
     dispatchModeLabel: "Dispatch policy",
     dispatchModes: {
       auto: { label: "Auto (by complexity)", hint: "Antigravity handles small edits. Codex handles larger coding tasks." },
@@ -151,6 +142,7 @@ const MESSAGES = {
     writeSandboxWorkspace: "Workspace",
     planLabel: "Plan",
     creditsLabel: "Reset credits",
+    resetLabel: "Next cycle reset",
     recentRunsTitle: "Runs",
     formatQuotaDrop: (pct: string) => `Drop ${pct}%`,
     completedCount: (count: string) => `${count} done`,
@@ -168,19 +160,9 @@ const MESSAGES = {
     fileViewerUnavailable: "The file viewer is unavailable in this view.",
     artifactOpenError: "Could not open the artifact.",
     unknown: "Unknown",
-    quotaUnavailable: "Quota is currently unavailable.",
-    noWindows: "No rate-limit windows reported.",
     resetUnavailable: "Reset time unavailable",
-    windowLabels: {} as Record<string, string>,
-    guardLabels: {
-      GREEN: "GREEN",
-      YELLOW: "YELLOW",
-      RED: "RED",
-      UNKNOWN: "UNKNOWN",
-    } as Record<string, string>,
-    formatWindowLabel: (label: string) => `${label} window`,
+    windowLabels: { week: "Week" } as Record<string, string>,
     formatResetAt: (time: string) => `Resets ${time}`,
-    formatPacing: (warning: string) => `24h pacing alert · ${warning}`,
     cancel: "Cancel job",
     close: "Close details",
     running: "Running",
@@ -239,7 +221,8 @@ const writeSandboxToggle = document.querySelector<HTMLInputElement>("#write-sand
 const tooltip = document.getElementById("ui-tooltip")!;
 const dashboard = document.getElementById("dashboard")!;
 const message = document.getElementById("message")!;
-const windows = document.getElementById("windows")!;
+const quotaRingFill = document.getElementById("quota-ring-fill")!;
+const secondaryWindow = document.getElementById("secondary-window")!;
 const recentRuns = document.getElementById("recent-runs")!;
 const fileViewResult = z.object({ isError: z.boolean().optional() });
 
@@ -273,20 +256,55 @@ interface CustomSelectController {
 }
 
 const customSelects: CustomSelectController[] = [];
+const popupExits = new WeakMap<HTMLElement, () => void>();
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+function showPopup(popup: HTMLElement) {
+  popupExits.get(popup)?.();
+  // Commit the positioned, closed state before transitioning on the first open.
+  void popup.offsetWidth;
+  popup.dataset.open = "true";
+}
+
+function hidePopup(popup: HTMLElement) {
+  if (popup.dataset.open !== "true") return;
+  delete popup.dataset.open;
+  if (reducedMotion.matches) {
+    popup.hidden = true;
+    return;
+  }
+
+  const finish = () => {
+    cancel();
+    popup.hidden = true;
+  };
+  const onTransitionEnd = (event: TransitionEvent) => {
+    if (event.target === popup && event.propertyName === "opacity") finish();
+  };
+  const timeout = window.setTimeout(finish, 220);
+  const cancel = () => {
+    window.clearTimeout(timeout);
+    popup.removeEventListener("transitionend", onTransitionEnd);
+    popupExits.delete(popup);
+  };
+  popupExits.set(popup, cancel);
+  popup.addEventListener("transitionend", onTransitionEnd);
+}
 
 function positionTooltip(anchor: HTMLElement) {
   const rect = anchor.getBoundingClientRect();
-  const tipRect = tooltip.getBoundingClientRect();
+  const width = tooltip.offsetWidth;
+  const height = tooltip.offsetHeight;
   const margin = 8;
   const gap = 6;
   const left = Math.min(
     Math.max(margin, rect.left),
-    Math.max(margin, window.innerWidth - tipRect.width - margin)
+    Math.max(margin, window.innerWidth - width - margin)
   );
-  const fitsBelow = rect.bottom + gap + tipRect.height <= window.innerHeight - margin;
+  const fitsBelow = rect.bottom + gap + height <= window.innerHeight - margin;
   const top = fitsBelow
     ? rect.bottom + gap
-    : Math.max(margin, rect.top - gap - tipRect.height);
+    : Math.max(margin, rect.top - gap - height);
   tooltip.style.left = `${left}px`;
   tooltip.style.top = `${top}px`;
 }
@@ -300,12 +318,13 @@ function showTooltip(anchor: HTMLElement, text?: string) {
   tooltip.textContent = text;
   tooltip.hidden = false;
   positionTooltip(anchor);
+  showPopup(tooltip);
 }
 
 function hideTooltip(anchor?: HTMLElement) {
   if (anchor && tooltipAnchor !== anchor) return;
   tooltipAnchor = null;
-  tooltip.hidden = true;
+  hidePopup(tooltip);
 }
 
 function bindTooltip(target: HTMLElement, getText: () => string | undefined) {
@@ -523,42 +542,44 @@ function formatNumber(value: number) {
 
 function renderQuota(quota: MonitorPayload["quota"]) {
   const strings = t();
-  const guard = document.getElementById("guard")!;
-  guard.textContent = strings.guardLabels[quota.level] ?? quota.level;
-  guard.dataset.state = quota.level.toLowerCase();
   const planType = quota.planType?.trim();
   setText("plan", planType ? planType.charAt(0).toUpperCase() + planType.slice(1) : strings.unknown);
   setText("credits", quota.level === "UNKNOWN" ? "—" : formatNumber(quota.resetCreditsAvailable));
-  windows.replaceChildren();
+  const [primary, secondary] = quota.level === "UNKNOWN" ? [] : quota.windows;
+  const level = (remaining: number) => {
+    if (quota.level === "RED" || remaining < 20) return "low";
+    return remaining < 50 ? "medium" : "high";
+  };
+  const windowLabel = (label: string) => strings.windowLabels[label] ?? label;
+  const clampPercent = (remaining: number) => Math.min(100, Math.max(0, remaining));
 
-  for (const window of quota.windows) {
-    const remaining = formatNumber(window.remainingPercent);
-    const windowName = strings.windowLabels[window.label] ?? window.label;
-    const label = element("label", strings.formatWindowLabel(windowName));
-    const pct = element("span", `${remaining}%`, "window-pct");
-    const head = element("div", undefined, "window-head");
-    const progress = element("progress");
-    progress.id = `quota-${window.slot}`;
-    progress.max = 100;
-    progress.value = Math.min(100, Math.max(0, window.remainingPercent));
-    progress.dataset.level = window.remainingPercent < 20 ? "low" : window.remainingPercent < 50 ? "medium" : "high";
-    label.htmlFor = progress.id;
-    head.append(label, pct);
+  const remaining = primary ? clampPercent(primary.remainingPercent) : 0;
+  quotaRingFill.dataset.level = primary ? level(remaining) : "neutral";
+  quotaRingFill.style.strokeDashoffset = String(100 - remaining);
+  setText("quota-percent", primary ? `${formatNumber(remaining)}%` : "—");
+  setText("quota-window-label", primary ? windowLabel(primary.label) : strings.unknown);
+  setText("quota-reset", primary && primary.resetsAt > 0
+    ? formatDate(primary.resetsAt * 1000)
+    : strings.resetUnavailable);
 
-    const row = element("div", undefined, "window");
-    const reset = window.resetsAt > 0
-      ? strings.formatResetAt(formatDate(window.resetsAt * 1000))
-      : strings.resetUnavailable;
-    row.append(head, progress, element("p", reset, "muted"));
-    windows.append(row);
+  secondaryWindow.hidden = !secondary;
+  if (!secondary) {
+    secondaryWindow.replaceChildren();
+    return;
   }
-  if (quota.windows.length === 0) {
-    const text = quota.level === "UNKNOWN" ? strings.quotaUnavailable : strings.noWindows;
-    windows.append(element("p", text, "muted"));
-  }
-  const pacing = document.getElementById("pacing")!;
-  pacing.hidden = !quota.pacingWarning;
-  pacing.textContent = quota.pacingWarning ? strings.formatPacing(quota.pacingWarning) : "";
+  const head = element("div", undefined, "window-head");
+  const label = element("label", windowLabel(secondary.label));
+  const progress = element("progress");
+  progress.id = "quota-secondary-progress";
+  progress.max = 100;
+  progress.value = clampPercent(secondary.remainingPercent);
+  progress.dataset.level = level(progress.value);
+  label.htmlFor = progress.id;
+  head.append(label, element("span", `${formatNumber(progress.value)}%`, "window-pct"));
+  const reset = secondary.resetsAt > 0
+    ? strings.formatResetAt(formatDate(secondary.resetsAt * 1000))
+    : strings.resetUnavailable;
+  secondaryWindow.replaceChildren(head, progress, element("p", reset, "muted"));
 }
 
 async function openArtifact(uri: string) {
@@ -601,6 +622,8 @@ let hasMore = false;
 let loadingMore = false;
 let briefAnchor: HTMLTableRowElement | null = null;
 let detailAnchor: HTMLTableRowElement | null = null;
+let detailLeaveTimer: number | undefined;
+let detailLeavePending = false;
 let runtimeTimer: number | undefined;
 
 function isRunning(run: Run): run is RunningJob {
@@ -664,18 +687,31 @@ function positionRunCard(card: HTMLElement, anchor: HTMLElement) {
   const viewportWidth = document.documentElement.clientWidth;
   const viewportHeight = document.documentElement.clientHeight;
   card.style.removeProperty("max-height");
-  const bounds = card.getBoundingClientRect();
+  const width = card.offsetWidth;
+  const naturalHeight = card.offsetHeight;
   const below = Math.min(viewportHeight - 2 * margin, viewportHeight - margin - row.bottom - gap);
   const above = Math.min(viewportHeight - 2 * margin, row.top - gap - margin);
-  const opensUp = bounds.height > below && above > 0 && (card === detailCard || above > below);
+  const opensUp = naturalHeight > below && above > 0 && (card === detailCard || above > below);
   const available = opensUp ? above : below;
   if (card === detailCard) {
-    card.style.maxHeight = `${Math.min(bounds.height, Math.max(Math.min(90, viewportHeight - 2 * margin), available))}px`;
+    card.style.maxHeight = `${Math.min(naturalHeight, Math.max(Math.min(90, viewportHeight - 2 * margin), available))}px`;
   }
-  const height = card.getBoundingClientRect().height;
+  const height = card.offsetHeight;
   const top = opensUp ? row.top - gap - height : row.bottom + gap;
   card.style.top = `${Math.max(margin, Math.min(top, viewportHeight - height - margin))}px`;
-  card.style.left = `${Math.max(margin, Math.min(row.left, viewportWidth - bounds.width - margin))}px`;
+  card.style.left = `${Math.max(margin, Math.min(row.left, viewportWidth - width - margin))}px`;
+}
+
+function setDetailOrigin(origin?: DOMRect) {
+  if (!origin || !detailCard.offsetWidth || !detailCard.offsetHeight) {
+    detailCard.style.removeProperty("--popup-origin");
+    return;
+  }
+  const x = origin.left - detailCard.offsetLeft;
+  const y = origin.top - detailCard.offsetTop;
+  const scaleX = origin.width / detailCard.offsetWidth;
+  const scaleY = origin.height / detailCard.offsetHeight;
+  detailCard.style.setProperty("--popup-origin", `translate(${x}px, ${y}px) scale(${scaleX}, ${scaleY})`);
 }
 
 function stopRunClock() {
@@ -696,7 +732,7 @@ function showRunRuntime(run: Run, target: HTMLElement, brief: boolean) {
 function hideRunBrief(anchor?: HTMLTableRowElement) {
   if (!briefAnchor || (anchor && anchor !== briefAnchor)) return;
   briefAnchor = null;
-  briefCard.hidden = true;
+  hidePopup(briefCard);
   stopRunClock();
   flushPendingRuns();
 }
@@ -731,14 +767,50 @@ function showRunBrief(anchor: HTMLTableRowElement, run: Run) {
   updateRunBrief(run);
   briefCard.hidden = false;
   positionRunCard(briefCard, anchor);
+  showPopup(briefCard);
 }
 
-function closeRunDetail(restoreFocus = false) {
-  if (!detailAnchor) return;
-  if (restoreFocus) detailAnchor.querySelector("button")?.focus({ preventScroll: true });
+function cancelDetailLeave() {
+  window.clearTimeout(detailLeaveTimer);
+  detailLeaveTimer = undefined;
+  detailLeavePending = false;
+}
+
+function detailHasSelection() {
+  const selection = window.getSelection();
+  return Boolean(selection?.toString() && selection.rangeCount && selection.getRangeAt(0).intersectsNode(detailCard));
+}
+
+function scheduleDetailLeave() {
+  if (!detailAnchor || detailLeaveTimer !== undefined) return;
+  detailLeavePending = true;
+  detailLeaveTimer = window.setTimeout(() => {
+    detailLeaveTimer = undefined;
+    if (!detailAnchor || detailAnchor.matches(":hover") || detailCard.matches(":hover")) {
+      cancelDetailLeave();
+    } else if (!pointerActive && !detailHasSelection()) {
+      closeRunDetail();
+    }
+  }, 220);
+}
+
+function resumeDetailLeave() {
+  if (detailLeavePending && !pointerActive && !detailHasSelection()) scheduleDetailLeave();
+}
+
+function closeRunDetail(restoreFocus = false, briefRun?: Run) {
+  const anchor = detailAnchor;
+  if (!anchor) return;
+  cancelDetailLeave();
+  if (restoreFocus) anchor.querySelector("button")?.focus({ preventScroll: true });
   detailAnchor = null;
-  detailCard.hidden = true;
+  detailCard.inert = true;
   stopRunClock();
+  if (briefRun && anchor.isConnected) showRunBrief(anchor, briefRun);
+  setDetailOrigin(briefRun && briefAnchor === anchor
+    ? new DOMRect(briefCard.offsetLeft, briefCard.offsetTop, briefCard.offsetWidth, briefCard.offsetHeight)
+    : undefined);
+  hidePopup(detailCard);
   scheduleAutoRefresh();
   flushPendingRuns();
 }
@@ -757,11 +829,12 @@ function updateRunDetail(run: Run) {
 
 function openRunDetail(anchor: HTMLTableRowElement, initialRun: Run, payload: MonitorPayload) {
   if (detailAnchor === anchor) {
-    closeRunDetail(true);
-    if (anchor.isConnected) showRunBrief(anchor, initialRun);
+    closeRunDetail(true, initialRun);
     return;
   }
+  const origin = briefAnchor === anchor ? briefCard.getBoundingClientRect() : undefined;
   const run = latestRunningJob(anchor) ?? initialRun;
+  cancelDetailLeave();
   detailAnchor = anchor;
   hideRunBrief();
   hideTooltip();
@@ -832,6 +905,9 @@ function openRunDetail(anchor: HTMLTableRowElement, initialRun: Run, payload: Mo
   detailCard.scrollTop = 0;
   detailCard.hidden = false;
   positionRunCard(detailCard, anchor);
+  setDetailOrigin(origin);
+  detailCard.inert = false;
+  showPopup(detailCard);
   close.focus({ preventScroll: true });
 }
 
@@ -858,9 +934,14 @@ function appendRunRow(body: HTMLTableSectionElement, run: Run, payload: MonitorP
   row.insertCell().textContent = running ? "\u2014" : quotaLeft(run, payload);
   row.onclick = () => openRunDetail(row, run, payload);
   row.onpointerenter = (event) => {
-    if (event.pointerType !== "touch") showRunBrief(row, run);
+    if (event.pointerType === "touch") return;
+    if (detailAnchor === row) cancelDetailLeave();
+    else showRunBrief(row, run);
   };
-  row.onpointerleave = () => hideRunBrief(row);
+  row.onpointerleave = (event) => {
+    if (event.pointerType !== "touch" && detailAnchor === row) scheduleDetailLeave();
+    hideRunBrief(row);
+  };
   button.onfocus = () => showRunBrief(row, run);
   button.onblur = () => hideRunBrief(row);
 }
@@ -993,16 +1074,25 @@ recentRuns.addEventListener("scroll", () => {
 }, { passive: true });
 
 let pointerActive = false;
+detailCard.addEventListener("pointerenter", (event) => {
+  if (event.pointerType !== "touch") cancelDetailLeave();
+});
+detailCard.addEventListener("pointerleave", (event) => {
+  if (event.pointerType !== "touch") scheduleDetailLeave();
+});
+document.addEventListener("selectionchange", resumeDetailLeave);
 document.addEventListener("pointerdown", () => {
   pointerActive = true;
 }, { capture: true });
 window.addEventListener("pointerup", () => {
   pointerActive = false;
+  resumeDetailLeave();
   // Let a row click open its detail before replacing the table.
   if (pendingRunsPayload) window.setTimeout(flushPendingRuns, 0);
 }, { capture: true });
 window.addEventListener("pointercancel", () => {
   pointerActive = false;
+  resumeDetailLeave();
   flushPendingRuns();
 }, { capture: true });
 
@@ -1176,6 +1266,7 @@ function applyLocale() {
   renderSettingsDetails();
   setText("plan-label", strings.planLabel);
   setText("credits-label", strings.creditsLabel);
+  setText("quota-reset-label", strings.resetLabel);
   setText("recent-runs-title", strings.recentRunsTitle);
   if (lastStatusKey) {
     showStatus(lastStatusKey);

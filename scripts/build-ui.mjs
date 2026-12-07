@@ -39,21 +39,36 @@ const html = `<!doctype html>
     <div id="dashboard" class="dashboard" hidden>
       <section class="panel" aria-labelledby="quota-title">
         <header class="section-header">
-          <h2 id="quota-title">额度熔断器</h2>
-          <span id="guard" class="badge"></span>
+          <h2 id="quota-title">Codex 调度台</h2>
         </header>
-        <dl class="facts">
-          <div>
-            <dt id="plan-label">套餐类型</dt>
-            <dd id="plan"></dd>
+        <div class="quota-hero">
+          <div class="quota-ring">
+            <svg viewBox="0 0 100 100" fill="none" stroke-width="8" aria-hidden="true">
+              <circle class="quota-ring-track" cx="50" cy="50" r="42"></circle>
+              <circle id="quota-ring-fill" cx="50" cy="50" r="42" stroke-linecap="round"
+                pathLength="100" transform="rotate(-90 50 50)"></circle>
+            </svg>
+            <div class="quota-ring-text">
+              <strong id="quota-percent"></strong>
+              <span id="quota-window-label"></span>
+            </div>
           </div>
-          <div>
-            <dt id="credits-label">重置券</dt>
-            <dd id="credits"></dd>
-          </div>
-        </dl>
-        <div id="windows" class="windows"></div>
-        <p id="pacing" class="pacing" hidden></p>
+          <dl class="quota-facts">
+            <div>
+              <dt id="plan-label">套餐类型</dt>
+              <dd class="quota-plan"><span id="plan"></span></dd>
+            </div>
+            <div>
+              <dt id="credits-label">重置券</dt>
+              <dd id="credits"></dd>
+            </div>
+            <div class="quota-reset">
+              <dt id="quota-reset-label">下次周期刷新</dt>
+              <dd id="quota-reset"></dd>
+            </div>
+          </dl>
+        </div>
+        <div id="secondary-window" class="quota-secondary" hidden></div>
         <div class="dispatch-policy">
           <div id="dispatch-mode-field" class="dispatch-field">
             <label id="dispatch-mode-label" for="dispatch-mode-select">派发策略</label>
