@@ -30,6 +30,7 @@ export class TelemetryStore {
       const { task, resultSummary } = entry;
       fs.appendFileSync(this.filePath, `${JSON.stringify({
         ...entry,
+        title: entry.title?.trim().slice(0, 24),
         task: task?.slice(0, 2000),
         resultSummary: resultSummary?.slice(0, 2000),
       })}\n`, "utf8");
@@ -82,6 +83,7 @@ export class TelemetryStore {
             (entry.jobId === undefined || typeof entry.jobId === "string") &&
             (entry.model == null || typeof entry.model === "string") &&
             (entry.task === undefined || typeof entry.task === "string") &&
+            (entry.title === undefined || typeof entry.title === "string") &&
             (entry.resultSummary === undefined || typeof entry.resultSummary === "string") &&
             (entry.verifyPassed == null || typeof entry.verifyPassed === "boolean") &&
             (entry.tokenUsage === undefined || isTokenUsage(entry.tokenUsage)) &&

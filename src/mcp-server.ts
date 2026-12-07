@@ -145,8 +145,8 @@ async function buildMonitorPayload(forceRefresh = false) {
   const runningJobs = Array.from(jobs.values())
     .filter((job) => job.status === "running")
     .sort((a, b) => b.startedAt - a.startedAt)
-    .map(({ jobId, threadId, startedAt, event, model, effort, sandbox, round, task, currentActivity, liveTokenUsage }) => ({
-      jobId, threadId: threadId.slice(0, 256), startedAt, event, model, effort, sandbox, round, task,
+    .map(({ jobId, threadId, startedAt, event, model, effort, sandbox, round, task, title, currentActivity, liveTokenUsage }) => ({
+      jobId, threadId: threadId.slice(0, 256), startedAt, event, model, effort, sandbox, round, task, title,
       currentActivity, tokenUsage: liveTokenUsage,
     }));
   const page = monitorRunsPage();
@@ -284,6 +284,7 @@ server.tool(
   "Delegate a structured coding or review task to local OpenAI Codex with file anchors, optional local verify auto-heal, and quota circuit breaking.",
   {
     task: z.string().min(1),
+    title: z.string().optional(),
     cwd: z.string().optional(),
     anchors: z
       .array(
@@ -334,6 +335,7 @@ server.tool(
         event: "circuit_open",
         model: dispatch.model ?? cachedModels.find((model) => model.isDefault)?.id ?? null,
         task: dispatch.task,
+        title: dispatch.title,
         resultSummary: summary,
         effort: dispatch.effort ?? "medium",
         sandbox: resolvedSandbox,
@@ -368,6 +370,7 @@ server.tool(
       event: "dispatch",
       model: dispatch.model ?? cachedModels.find((model) => model.isDefault)?.id ?? null,
       task: dispatch.task,
+      title: dispatch.title?.trim().slice(0, 24),
       cwd: baseCwd,
       worktreeRequested,
       round: 1,
@@ -404,6 +407,7 @@ server.tool(
   {
     thread_id: z.string().min(1),
     feedback: z.string().min(1),
+    title: z.string().optional(),
     verify_cmd: z.string().optional(),
     effort: z.enum(["low", "medium", "high", "ultra"]).optional(),
     force: z.boolean().optional(),
@@ -466,6 +470,7 @@ server.tool(
     job.round = nextRound;
     job.event = "whip";
     job.task = input.feedback;
+    job.title = input.title?.trim().slice(0, 24);
     job.startedAt = Date.now();
     job.effort = decision.effectiveEffort;
     job.status = "running";
@@ -593,6 +598,7 @@ function recordRun(
     threadId: job.threadId || undefined,
     model: job.model,
     task: job.task,
+    title: job.title,
     effort: job.effort,
     sandbox: job.sandbox,
     durationMs: ts - job.startedAt,

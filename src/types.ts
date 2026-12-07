@@ -86,6 +86,7 @@ export interface FileAnchor {
 /** Input schema shape for `codex_dispatch`. */
 export interface DispatchInput {
   task: string;
+  title?: string;
   cwd?: string;
   anchors?: FileAnchor[];
   verify_cmd?: string;
@@ -102,6 +103,7 @@ export interface DispatchInput {
 export interface WhipInput {
   thread_id: string;
   feedback: string;
+  title?: string;
   verify_cmd?: string;
   effort?: EffortLevel;
   force?: boolean;
@@ -176,6 +178,7 @@ export interface JobRecord {
   event: "dispatch" | "whip";
   model: string | null;
   task: string;
+  title?: string;
   turnId?: string;
   cwd: string;
   worktreePath?: string;
@@ -210,6 +213,7 @@ export interface TelemetryEntry {
   jobId?: string;
   model?: string | null;
   task?: string;
+  title?: string;
   resultSummary?: string;
   verifyPassed?: boolean | null;
   tokenUsage?: TokenUsage;

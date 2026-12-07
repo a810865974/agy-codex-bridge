@@ -42,6 +42,23 @@ test("handles missing, empty, and malformed telemetry and keeps legacy entries",
   assert.deepEqual(store.getEntriesPage(), { items: [legacy], total: 1, completedCount: 1, hasMore: false });
 });
 
+test("round-trips trimmed and capped titles alongside legacy runs", (t) => {
+  const store = tempStore(t);
+  const legacy = run(10);
+  const title = "配额优化";
+  const longTitle = "abcdefghijklmnopqrstuvwxyz";
+  fs.writeFileSync(store.filePath, `${JSON.stringify(legacy)}\n`, "utf8");
+  store.record({ ...run(20), title: `  ${title}  ` });
+  store.record({ ...run(30), title: `  ${longTitle}  ` });
+  fs.appendFileSync(store.filePath, `${JSON.stringify({ ...run(40), title: 123 })}\n`, "utf8");
+
+  assert.deepEqual(new TelemetryStore(store.filePath).getRecentEntries(), [
+    { ...run(30), title: "abcdefghijklmnopqrstuvwx" },
+    { ...run(20), title },
+    legacy,
+  ]);
+});
+
 test("round-trips token usage alongside legacy runs and rejects invalid usage", (t) => {
   const store = tempStore(t);
   const legacy = run(10);

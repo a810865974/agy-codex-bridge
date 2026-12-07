@@ -79,7 +79,7 @@ const MESSAGES = {
     duration: (seconds: string) => `耗时 ${seconds}s`,
     earlierRun: "早期记录（无任务详情）",
     detailHint: "点击查看完整详情",
-    detailFields: { model: "模型", effort: "推理强度", sandbox: "沙箱", duration: "耗时", quota: "剩余额度", token: "Token", step: "当前步骤", task: "任务", result: "执行结果" },
+    detailFields: { event: "事件", model: "模型", effort: "推理强度", sandbox: "沙箱", duration: "耗时", quota: "剩余额度", token: "Token", step: "当前步骤", task: "任务", result: "执行结果" },
     cached: (percent: number) => `缓存 ${percent}%`,
     tokenBreakdown: (input: string, output: string) => `输入 ${input} / 输出 ${output}`,
     activity: {
@@ -171,7 +171,7 @@ const MESSAGES = {
     duration: (seconds: string) => `Duration ${seconds}s`,
     earlierRun: "Earlier run (no details)",
     detailHint: "Click for full details",
-    detailFields: { model: "Model", effort: "Reasoning effort", sandbox: "Sandbox", duration: "Duration", quota: "Quota left", token: "Token", step: "Current step", task: "Task", result: "Result" },
+    detailFields: { event: "Event", model: "Model", effort: "Reasoning effort", sandbox: "Sandbox", duration: "Duration", quota: "Quota left", token: "Token", step: "Current step", task: "Task", result: "Result" },
     cached: (percent: number) => `${percent}% cached`,
     tokenBreakdown: (input: string, output: string) => `In ${input} / Out ${output}`,
     activity: {
@@ -670,6 +670,10 @@ function runEvent(run: Run) {
   return t().events[run.event] ?? run.event;
 }
 
+function runLabel(run: Run): string {
+  return run.title?.trim() || runEvent(run);
+}
+
 function runDuration(run: Run) {
   const ms = isRunning(run) ? Date.now() - run.startedAt : run.durationMs;
   return formatNumber(Math.max(0, Math.round(ms / 1000)));
@@ -842,7 +846,7 @@ function openRunDetail(anchor: HTMLTableRowElement, initialRun: Run, payload: Mo
   const fields = strings.detailFields;
   const running = isRunning(run);
   const status = running ? "running" : run.status;
-  const title = element("h3", runEvent(run));
+  const title = element("h3", runLabel(run));
   title.id = "run-detail-title";
   const badge = element("span", strings.jobStatuses[status] ?? status, "badge");
   badge.dataset.state = status;
@@ -854,6 +858,9 @@ function openRunDetail(anchor: HTMLTableRowElement, initialRun: Run, payload: Mo
   header.append(title, badge, close);
 
   const metadata = element("dl", undefined, "run-detail-fields");
+  if (run.title?.trim()) {
+    metadata.append(element("dt", fields.event), element("dd", runEvent(run)));
+  }
   const runtime = element("dd");
   showRunRuntime(run, runtime, false);
   for (const [label, value] of [
@@ -918,7 +925,7 @@ function appendRunRow(body: HTMLTableSectionElement, run: Run, payload: MonitorP
     ? JSON.stringify([run.jobId, run.startedAt])
     : JSON.stringify([run.jobId, run.threadId, run.ts, run.event, run.status, run.durationMs]);
   row.insertCell().textContent = formatDate(running ? run.startedAt : run.ts);
-  const button = element("button", runEvent(run), "run-trigger");
+  const button = element("button", runLabel(run), "run-trigger");
   button.type = "button";
   button.setAttribute("aria-haspopup", "dialog");
   if (!running && run.status === "failed") button.classList.add("run-failed");
