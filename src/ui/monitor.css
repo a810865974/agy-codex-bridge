@@ -444,11 +444,9 @@ button:focus-visible, a:focus-visible, .select-trigger:focus-visible,
 .artifact-links { column-gap: 12px; font-size: 12px; }
 
 table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
-th, td { padding: 7px 8px; text-align: start; vertical-align: top; white-space: nowrap; }
-thead th:nth-child(1) { width: 38%; }
-thead th:nth-child(2) { width: 28%; min-width: 5.5em; }
-thead th:nth-child(3) { width: 17%; }
-thead th:nth-child(4) { width: 17%; }
+th, td { padding: 7px 8px; text-align: start; vertical-align: top; }
+thead th, td:not(:nth-child(1)) { white-space: nowrap; }
+tbody td:nth-child(1) { white-space: normal; }
 thead th {
   position: sticky;
   top: 0;

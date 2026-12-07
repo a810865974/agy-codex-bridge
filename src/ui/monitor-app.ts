@@ -7,6 +7,8 @@ import type { JobActivity, TokenUsage } from "../types.js";
 type SettingsPatch = Partial<BridgeSettings> & { codexModel?: string; codexEffort?: BridgeSettings["defaultEffort"] };
 
 type Locale = "zh" | "en";
+type RunsColumns = [number, number, number, number];
+type RunsColumnState = { lang: Locale; width: number; cols: RunsColumns };
 type StatusKey =
   | "connecting"
   | "loading"
@@ -237,6 +239,8 @@ let lastPayload: MonitorPayload | null = null;
 let stateVersion = 0;
 let lastRunsSignature = "";
 let pendingRunsPayload: MonitorPayload | null = null;
+let runsColState: RunsColumnState | null = null;
+let runsMeasureContext: CanvasRenderingContext2D | null | undefined;
 let lastStatusKey: StatusKey | null = "connecting";
 let tooltipAnchor: HTMLElement | null = null;
 
@@ -978,6 +982,144 @@ function appendRunRow(body: HTMLTableSectionElement, run: Run, payload: MonitorP
   };
 }
 
+function measureRunsBounds(table: HTMLTableElement) {
+  const firstHeader = table.querySelector("th");
+  const headerStyle = firstHeader && getComputedStyle(firstHeader);
+  const cellPad = headerStyle
+    ? Number.parseFloat(headerStyle.paddingLeft) + Number.parseFloat(headerStyle.paddingRight)
+    : NaN;
+  const cellExtra = (Number.isFinite(cellPad) ? cellPad : 16) + 2;
+  const tableStyle = getComputedStyle(table);
+  if (runsMeasureContext === undefined) runsMeasureContext = element("canvas").getContext("2d");
+  const context = runsMeasureContext;
+  if (context) {
+    context.font = tableStyle.font || `${tableStyle.fontWeight} ${tableStyle.fontSize} ${tableStyle.fontFamily}`;
+  }
+  const measure = (value: string) => context?.measureText(value).width ?? value.length * 12;
+
+  const strings = t();
+  const headers = strings.tableHeaders;
+  const activePill = table.querySelector(".active-pill");
+  let activePillWidth = activePill?.getBoundingClientRect().width;
+  if (activePillWidth === undefined) {
+    const probe = element("span", strings.runningDuration, "active-pill");
+    probe.style.position = "absolute";
+    probe.style.visibility = "hidden";
+    recentRuns.append(probe);
+    activePillWidth = probe.getBoundingClientRect().width;
+    probe.remove();
+  }
+
+  const minW: RunsColumns = [
+    Math.max(measure(headers[0]), measure("26/12/31")) + cellExtra,
+    Math.max(measure(headers[1]), measure("汉字汉字")) + cellExtra,
+    Math.max(measure(headers[2]), activePillWidth) + cellExtra,
+    Math.max(measure(headers[3]), measure("99%")) + cellExtra,
+  ];
+  const fullW: RunsColumns = [...minW];
+  for (const cell of table.querySelectorAll("tbody td:nth-child(1)")) {
+    fullW[0] = Math.max(fullW[0], measure(cell.textContent ?? "") + cellExtra);
+  }
+  for (const title of table.querySelectorAll(".run-trigger-text")) {
+    fullW[1] = Math.max(fullW[1], title.scrollWidth + cellExtra);
+  }
+  for (const cell of table.querySelectorAll("tbody td:nth-child(3)")) {
+    if (!cell.firstElementChild) {
+      fullW[2] = Math.max(fullW[2], measure(cell.textContent ?? "") + cellExtra);
+    }
+  }
+  return { minW, fullW };
+}
+
+const runsColumnIndices = [0, 1, 2, 3] as const;
+const runsTextColumns = [0, 1] as const;
+
+function growColumns(cols: RunsColumns, delta: number, fullW: RunsColumns) {
+  while (delta > 0.01) {
+    const incomplete = runsTextColumns.filter((i) => cols[i] < fullW[i] - 0.01);
+    if (!incomplete.length) break;
+    const share = delta / incomplete.length;
+    for (const i of incomplete) {
+      const add = Math.min(fullW[i] - cols[i], share);
+      cols[i] += add;
+      delta -= add;
+    }
+  }
+  if (delta > 0.01) {
+    for (const i of runsColumnIndices) cols[i] += delta / runsColumnIndices.length;
+  }
+}
+
+function computeRunsColumns(
+  totalWidth: number,
+  minW: RunsColumns,
+  fullW: RunsColumns,
+  prev: RunsColumnState | null,
+  lang: Locale,
+): RunsColumns {
+  if (!prev || prev.lang !== lang) {
+    const cols: RunsColumns = [...minW];
+    const minWidth = minW.reduce((sum, width) => sum + width, 0);
+    if (totalWidth <= minWidth) {
+      for (const i of runsColumnIndices) cols[i] *= totalWidth / minWidth;
+    } else {
+      growColumns(cols, totalWidth - minWidth, fullW);
+    }
+    return cols;
+  }
+
+  const cols: RunsColumns = [...prev.cols];
+  const delta = totalWidth - prev.width;
+  if (Math.abs(delta) < 1) return cols;
+  if (delta > 0) {
+    growColumns(cols, delta, fullW);
+    return cols;
+  }
+
+  let rem = -delta;
+  for (const [indices, bounds] of [[runsColumnIndices, fullW], [runsTextColumns, minW]] as const) {
+    while (rem > 0.01) {
+      const shrinkable = indices.filter((i) => cols[i] > bounds[i] + 0.01);
+      if (!shrinkable.length) break;
+      const share = rem / shrinkable.length;
+      for (const i of shrinkable) {
+        const sub = Math.min(cols[i] - bounds[i], share);
+        cols[i] -= sub;
+        rem -= sub;
+      }
+    }
+  }
+  if (rem > 0.01) {
+    const spare = cols.map((width) => Math.max(0, width - 24));
+    const available = spare.reduce((sum, width) => sum + width, 0);
+    const reclaim = Math.min(rem, available);
+    if (reclaim > 0) {
+      for (const i of runsColumnIndices) cols[i] -= reclaim * spare[i] / available;
+    }
+    if (rem > available) {
+      const width = cols.reduce((sum, column) => sum + column, 0);
+      for (const i of runsColumnIndices) cols[i] *= totalWidth / width;
+    }
+  }
+  return cols;
+}
+
+function layoutRunsTable(reset = false) {
+  const table = recentRuns.querySelector("table");
+  if (!table) return;
+  const columns = table.querySelectorAll<HTMLTableColElement>("colgroup > col");
+  const totalWidth = recentRuns.clientWidth;
+  if (columns.length !== 4 || totalWidth <= 0) return;
+
+  const { minW, fullW } = measureRunsBounds(table);
+  const cols = computeRunsColumns(totalWidth, minW, fullW, reset ? null : runsColState, currentLang);
+  columns.forEach((col, i) => { col.style.width = `${cols[i].toFixed(2)}px`; });
+  runsColState = { lang: currentLang, width: totalWidth, cols };
+  for (const button of table.querySelectorAll<HTMLButtonElement>(".run-trigger[data-marquee='true']")) {
+    startRunTitleMarquee(button);
+  }
+}
+
 function renderRuns(payload: MonitorPayload) {
   const strings = t();
   const { telemetry, runningJobs } = payload;
@@ -997,6 +1139,9 @@ function renderRuns(payload: MonitorPayload) {
   }
   const table = element("table");
   table.setAttribute("aria-label", strings.recentRunsAria);
+  const colgroup = element("colgroup");
+  colgroup.append(...runsColumnIndices.map(() => element("col")));
+  table.append(colgroup);
   const headers = table.createTHead().insertRow();
   for (const label of strings.tableHeaders) {
     const th = element("th", label);
@@ -1007,6 +1152,7 @@ function renderRuns(payload: MonitorPayload) {
   for (const run of runningJobs) appendRunRow(body, run, payload);
   for (const run of loadedRuns) appendRunRow(body, run, payload);
   recentRuns.replaceChildren(table);
+  layoutRunsTable(false);
   recentRuns.scrollTop = scrollTop;
   if (visibleKey && visibleTop !== undefined) {
     const row = Array.from(body.rows).find((row) => row.dataset.runKey === visibleKey);
@@ -1105,6 +1251,13 @@ recentRuns.addEventListener("scroll", () => {
   void loadMoreRuns();
 }, { passive: true });
 
+if (typeof ResizeObserver !== "undefined") {
+  const observer = new ResizeObserver(() => {
+    if (recentRuns.clientWidth !== runsColState?.width) layoutRunsTable(false);
+  });
+  observer.observe(recentRuns);
+}
+
 let pointerActive = false;
 detailCard.addEventListener("pointerenter", (event) => {
   if (event.pointerType !== "touch") cancelDetailLeave();
@@ -1175,8 +1328,8 @@ function renderSettings(payload: MonitorPayload | null) {
 
 function renderDashboard(payload: MonitorPayload) {
   renderQuota(payload.quota);
-  renderRuns(payload);
   dashboard.hidden = false;
+  renderRuns(payload);
 }
 
 const ACTIVE_POLL_MS = 2_500;
@@ -1266,6 +1419,7 @@ function render(payload: MonitorPayload, syncHistory = true) {
 }
 
 function applyLocale() {
+  runsColState = null;
   closeRunDetail();
   hideRunBrief();
   const strings = t();
