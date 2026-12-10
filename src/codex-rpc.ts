@@ -136,6 +136,22 @@ export class CodexRpcClient {
     return { threadId: res.thread.id };
   }
 
+  async resumeThread(params: {
+    threadId: string;
+    cwd: string;
+    sandbox: SandboxMode;
+    model: string | null;
+  }): Promise<void> {
+    await this.ensureInitialized();
+    await this.request("thread/resume", {
+      threadId: params.threadId,
+      cwd: params.cwd,
+      approvalPolicy: "never",
+      sandbox: mapThreadSandbox(params.sandbox),
+      ...(params.model ? { model: params.model } : {}),
+    });
+  }
+
   /** Starts a turn on `threadId` and waits for `turn/completed`. */
   async runTurn(params: {
     threadId: string;

@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import { readFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -8,7 +10,15 @@ import { z } from "zod";
 import { discoverCodexBinary } from "./binary-discovery.js";
 import { CodexConfigStore, type CodexEffort } from "./codex-config.js";
 import { CodexRpcClient, type CodexModel } from "./codex-rpc.js";
-import { buildAnchoredPrompt, diffTokenUsage, downgradeHealEffort, normalizeRunTitle, resolveSupportedEffort } from "./dispatch-helpers.js";
+import {
+  buildAnchoredPrompt,
+  diffTokenUsage,
+  downgradeHealEffort,
+  normalizeRunTitle,
+  PROMPT_MAX_CHARS,
+  PROMPT_WARN_CHARS,
+  resolveSupportedEffort,
+} from "./dispatch-helpers.js";
 import { QuotaGuard, YELLOW_WORKTREE_BLOCK_REASON } from "./quota-guard.js";
 import { SettingsStore, type DefaultEffortSetting } from "./settings.js";
 import { TelemetryStore } from "./telemetry.js";
@@ -25,7 +35,8 @@ import type {
 import {
   archiveOldArtifacts,
   formatL0Card,
-  runVerifyCommand,
+  formatPolicyDirective,
+  runVerifyCommands,
   writeArtifacts,
 } from "./verify-digest.js";
 import {
@@ -33,11 +44,103 @@ import {
   cleanupWorktree,
   computeDeltaDiff,
   prepareWorktree,
+  pruneExpiredWorktrees,
 } from "./workspace-runner.js";
 
 const jobs = new Map<string, JobRecord>();
 const threadToJob = new Map<string, JobRecord>();
+const threadsToResume = new Set<string>();
 const lastArtifactArchiveChecks = new Map<string, number>();
+const sessionsPath = process.env.CODEX_BRIDGE_SESSIONS_PATH ??
+  path.join(os.homedir(), ".gemini", "config", "codex-bridge-logs", "active", "sessions-index.json");
+const sessionLimit = 30;
+const sessionSchema = z.object({
+  threadId: z.string().min(1),
+  jobId: z.string().min(1),
+  cwd: z.string().min(1),
+  worktreePath: z.string().min(1).optional(),
+  lastTreeHash: z.string().optional(),
+  round: z.number().int().positive(),
+  maxWhips: z.number().int().nonnegative(),
+  sandbox: z.enum(["read-only", "workspace-write", "full-access"]),
+  model: z.string().nullable(),
+  title: z.string().optional(),
+  lastCard: z.string().optional(),
+  finishedAt: z.number().finite(),
+});
+type SessionEntry = z.infer<typeof sessionSchema>;
+const sessions = new Map<string, SessionEntry>();
+
+function restoreSessions(): void {
+  try {
+    const entries: unknown = JSON.parse(fs.readFileSync(sessionsPath, "utf8"));
+    if (!Array.isArray(entries)) return;
+    const valid = entries.flatMap((entry) => {
+      const parsed = sessionSchema.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    });
+    for (const entry of valid.sort((a, b) => b.finishedAt - a.finishedAt).slice(0, sessionLimit)) {
+      if (threadToJob.has(entry.threadId) || jobs.has(entry.jobId)) continue;
+      const { lastCard, ...fields } = entry;
+      const status = lastCard?.startsWith("[codex] status=completed") ? "completed" :
+        lastCard?.startsWith("[codex] status=cancelled") ? "cancelled" : "failed";
+      const job: JobRecord = {
+        ...fields,
+        event: entry.round === 1 ? "dispatch" : "whip",
+        task: "",
+        effort: "medium",
+        status,
+        startedAt: entry.finishedAt,
+      };
+      jobs.set(entry.jobId, job);
+      threadToJob.set(entry.threadId, job);
+      threadsToResume.add(entry.threadId);
+      sessions.set(entry.threadId, entry);
+    }
+  } catch {
+    // A missing or unreadable index leaves the bridge usable for new jobs.
+  }
+}
+
+function saveSession(job: JobRecord): void {
+  const { finishedAt } = job;
+  if (!job.threadId || finishedAt === undefined) return;
+  const { threadId, jobId, cwd, worktreePath, lastTreeHash, round, maxWhips, sandbox, model, title } = job;
+  sessions.set(threadId, {
+    threadId, jobId, cwd, worktreePath, lastTreeHash, round, maxWhips, sandbox, model, title, finishedAt,
+    lastCard: job.card ? formatL0Card(job.card) : sessions.get(threadId)?.lastCard,
+  });
+  const ordered = [...sessions.values()].sort((a, b) => b.finishedAt - a.finishedAt);
+  for (const entry of ordered.slice(sessionLimit)) sessions.delete(entry.threadId);
+
+  const tempPath = `${sessionsPath}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(sessionsPath), { recursive: true });
+    fs.writeFileSync(tempPath, JSON.stringify(ordered.slice(0, sessionLimit)), "utf8");
+    fs.renameSync(tempPath, sessionsPath);
+  } catch {
+    // Keep serving from memory if the index cannot be written.
+  } finally {
+    try { fs.rmSync(tempPath, { force: true }); } catch { /* Best-effort cleanup. */ }
+  }
+}
+
+restoreSessions();
+
+function oversizedPromptError(prompt: string) {
+  return {
+    isError: true,
+    content: [{
+      type: "text" as const,
+      text: `[codex] status=failed\nPrompt is ${prompt.length} characters and exceeds the ${PROMPT_MAX_CHARS} character limit. Pass file ranges via anchors instead of pasting files. For codex_whip, refer to path:line ranges in feedback.`,
+    }],
+  };
+}
+
+function promptLengthNote(prompt: string): string | undefined {
+  if (prompt.length <= PROMPT_WARN_CHARS) return undefined;
+  return `Prompt length ${prompt.length} characters exceeds the ${PROMPT_WARN_CHARS} character warning threshold.`;
+}
 
 function maybeArchiveRunArtifacts(baseCwd: string, worktreePath?: string): void {
   const nowMs = Date.now();
@@ -54,6 +157,7 @@ function maybeArchiveRunArtifacts(baseCwd: string, worktreePath?: string): void 
     if (lastCheck !== undefined && nowMs - lastCheck < 60 * 60 * 1000) continue;
     lastArtifactArchiveChecks.set(key, nowMs);
     archiveOldArtifacts(cwd, activeIds, nowMs);
+    pruneExpiredWorktrees(cwd, activeIds, nowMs);
   }
 }
 
@@ -304,7 +408,7 @@ server.tool(
   "Delegate a structured coding or review task to local OpenAI Codex with file anchors, optional local verify auto-heal, and quota circuit breaking.",
   {
     task: z.string().min(1),
-    title: z.string().optional().describe("2–4 个汉字的简短任务名（例：环形额度、修复点击、只读审阅）"),
+    title: z.string().optional().describe("严格 2–4 个汉字的简短任务名，严禁写长句或编号（例：环形额度、修复点击、只读审阅）"),
     cwd: z.string().optional(),
     anchors: z
       .array(
@@ -315,7 +419,8 @@ server.tool(
         })
       )
       .optional(),
-    verify_cmd: z.string().optional().describe("本地验收命令（Windows 下由 cmd.exe 执行，多命令用 && 连接，勿用 PowerShell 语法）"),
+    verify_cmd: z.string().optional().describe("本地验收命令（Windows 下自动识别 PowerShell 语法）"),
+    verify_cmds: z.array(z.string().min(1)).optional().describe("按顺序执行的本地验收命令，首次失败即停止，优先于 verify_cmd"),
     auto_heal: z.union([z.literal(0), z.literal(1)]).optional(),
     effort: z.enum(["low", "medium", "high", "ultra"]).optional(),
     sandbox: z.enum(["read-only", "workspace-write", "full-access"]).optional(),
@@ -330,6 +435,15 @@ server.tool(
     const preference = currentEffort(settings.defaultEffort, live.reasoningEffort);
     const resolvedSandbox = input.sandbox === "read-only" ? "read-only"
       : input.sandbox === "full-access" ? "full-access" : settings.writeSandbox;
+    const baseCwd = path.resolve(input.cwd ?? process.cwd());
+    const verifyCmds = input.verify_cmds ?? (input.verify_cmd ? [input.verify_cmd] : []);
+    const prompt = buildAnchoredPrompt(input.task, input.anchors, undefined, {
+      sandbox: resolvedSandbox,
+      cwd: input.worktree ? undefined : baseCwd,
+      verifyCmds,
+    });
+    if (prompt.length > PROMPT_MAX_CHARS) return oversizedPromptError(prompt);
+
     const model = input.model ?? live.model ?? undefined;
     const requestedEffort = input.effort ?? (preference === "auto" ? "medium" : toEffortLevel(preference));
     const { effort: supportedEffort } = resolveSupportedEffort(requestedEffort, model, await getModels());
@@ -344,7 +458,10 @@ server.tool(
     // Keep the YELLOW recheck and job registration in the same synchronous turn.
     const parallelWorktreeBlocked =
       decision.level === "YELLOW" && worktreeRequested && countActiveWorktrees() >= 1;
-    const quotaHeader = quotaGuard.formatHeader(snapshot, decision);
+    const routing = {
+      quotaHeader: quotaGuard.formatHeader(snapshot, decision),
+      directive: formatPolicyDirective(settings.dispatchMode, snapshot.level),
+    };
 
     if (!decision.allowed || parallelWorktreeBlocked) {
       const summary = decision.reason ?? (
@@ -367,11 +484,12 @@ server.tool(
 
       const blockedCard = formatL0Card({
         status: "circuit_open",
+        sandbox: resolvedSandbox,
         round: 0,
         maxRounds: decision.maxWhips,
         threadId: "none",
         durationSec: 0,
-        quotaHeader,
+        ...routing,
         summary,
         changesLabel: "none",
         autoHealCount: 0,
@@ -380,7 +498,6 @@ server.tool(
       return { content: [{ type: "text", text: blockedCard }] };
     }
 
-    const baseCwd = path.resolve(input.cwd ?? process.cwd());
     const jobId = `job_${crypto.randomBytes(4).toString("hex")}`;
     const effort: EffortLevel = decision.effectiveEffort;
 
@@ -402,7 +519,7 @@ server.tool(
     };
     jobs.set(jobId, record);
 
-    const execPromise = executeDispatchJob(record, dispatch, baseCwd, quotaHeader, snapshot.windows[0]?.remainingPercent ?? null);
+    const execPromise = executeDispatchJob(record, dispatch, prompt, verifyCmds, routing, snapshot.windows[0]?.remainingPercent ?? null);
     record.promise = execPromise;
 
     if (input.async) {
@@ -410,7 +527,7 @@ server.tool(
         content: [
           {
             type: "text",
-            text: `[codex] status=running | job_id=${jobId}\n${quotaHeader}\nUse codex_status(job_ids=["${jobId}"], action="wait") to collect completion.`,
+            text: `[codex] status=running | job_id=${jobId}\n${routing.quotaHeader}\n${routing.directive}\nUse codex_status(job_ids=["${jobId}"], action="wait") to collect completion.`,
           },
         ],
       };
@@ -427,8 +544,9 @@ server.tool(
   {
     thread_id: z.string().min(1),
     feedback: z.string().min(1),
-    title: z.string().optional().describe("2–4 个汉字的简短任务名（例：环形额度、修复点击、只读审阅）"),
-    verify_cmd: z.string().optional().describe("本地验收命令（Windows 下由 cmd.exe 执行，多命令用 && 连接，勿用 PowerShell 语法）"),
+    title: z.string().optional().describe("严格 2–4 个汉字的简短任务名，严禁写长句或编号（例：环形额度、修复点击、只读审阅）"),
+    verify_cmd: z.string().optional().describe("本地验收命令（Windows 下自动识别 PowerShell 语法）"),
+    verify_cmds: z.array(z.string().min(1)).optional().describe("按顺序执行的本地验收命令，首次失败即停止，优先于 verify_cmd"),
     effort: z.enum(["low", "medium", "high", "ultra"]).optional(),
     force: z.boolean().optional(),
     timeout_sec: z.number().int().positive().max(1800).optional(),
@@ -446,6 +564,10 @@ server.tool(
       };
     }
 
+    const verifyCmds = input.verify_cmds ?? (input.verify_cmd ? [input.verify_cmd] : []);
+    const prompt = buildAnchoredPrompt(input.feedback, undefined, undefined, { sandbox: job.sandbox, verifyCmds });
+    if (prompt.length > PROMPT_MAX_CHARS) return oversizedPromptError(prompt);
+
     const nextRound = job.round + 1;
     const whipIndex = nextRound - 1;
     const { snapshot, decision } = await quotaGuard.evaluateWhip(
@@ -454,7 +576,10 @@ server.tool(
       job.maxWhips,
       job.sandbox
     );
-    const quotaHeader = quotaGuard.formatHeader(snapshot, decision);
+    const routing = {
+      quotaHeader: quotaGuard.formatHeader(snapshot, decision),
+      directive: formatPolicyDirective(settingsStore.get().dispatchMode, snapshot.level),
+    };
 
     if (job.finishedAt === undefined) {
       return { content: [{ type: "text", text: `[codex] status=still_running | thread=${job.threadId}` }] };
@@ -464,18 +589,20 @@ server.tool(
     }
 
     if (!decision.allowed) {
-      const status = whipIndex > job.maxWhips ? "max_rounds_reached" : "circuit_open";
+      const maxWhips = decision.level === "YELLOW" ? decision.maxWhips : job.maxWhips;
+      const status = whipIndex > maxWhips ? "max_rounds_reached" : "circuit_open";
       return {
         content: [
           {
             type: "text",
             text: formatL0Card({
               status,
+              sandbox: job.sandbox,
               round: job.round,
               maxRounds: job.maxWhips + 1,
               threadId: job.threadId,
               durationSec: 0,
-              quotaHeader,
+              ...routing,
               summary: decision.reason ?? "Whip blocked.",
               changesLabel: "none",
               autoHealCount: 0,
@@ -496,11 +623,12 @@ server.tool(
     job.status = "running";
     job.cancelRequested = false;
     job.turnId = undefined;
+    saveSession(job);
     job.finishedAt = undefined;
     job.currentActivity = undefined;
     job.liveTokenUsage = undefined;
     const minRemainingPercent = snapshot.windows[0]?.remainingPercent ?? null;
-    job.promise = executeWhipRound(job, input, quotaHeader, minRemainingPercent)
+    job.promise = executeWhipRound(job, input, prompt, verifyCmds, routing, minRemainingPercent)
       .catch((error: unknown) => {
         job.status = job.cancelRequested ? "cancelled" : "failed";
         recordRun(job, {
@@ -514,6 +642,7 @@ server.tool(
       .finally(() => {
         job.turnId = undefined;
         job.finishedAt ??= Date.now();
+        saveSession(job);
         maybeArchiveRunArtifacts(job.cwd, job.worktreePath);
       });
     const card = await job.promise;
@@ -523,14 +652,24 @@ server.tool(
 
 server.tool(
   "codex_status",
-  "Wait for, peek at, or cancel async Codex jobs without polling loops.",
+  "Wait for, peek at, or cancel async Codex jobs, or list recent Codex summaries.",
   {
-    job_ids: z.array(z.string()).min(1),
-    action: z.enum(["wait", "peek", "cancel"]).optional(),
+    job_ids: z.array(z.string()).optional(),
+    action: z.enum(["wait", "peek", "cancel", "recent"]).optional(),
     timeout_sec: z.number().int().positive().max(1800).optional(),
   },
   async (input) => {
     const action = input.action ?? "wait";
+    if (action === "recent") {
+      const cards = [...sessions.values()]
+        .sort((a, b) => b.finishedAt - a.finishedAt)
+        .flatMap((session) => session.lastCard ? [session.lastCard] : [])
+        .slice(0, 3);
+      return { content: [{ type: "text", text: cards.join("\n---\n") || "No recent Codex sessions." }] };
+    }
+    if (!input.job_ids?.length) {
+      return { isError: true, content: [{ type: "text", text: `Provide at least one job ID in job_ids for action=${action}.` }] };
+    }
     const outputs: string[] = [];
 
     for (const id of input.job_ids) {
@@ -540,15 +679,13 @@ server.tool(
         continue;
       }
 
+      const lastCard = job.card ? formatL0Card(job.card) : sessions.get(job.threadId)?.lastCard;
+      const statusText = `[codex] job_id=${id} | status=${job.status} | thread=${job.threadId || "pending"}`;
       if (action === "cancel") {
         await cancelJob(job);
         outputs.push(`[codex] job_id=${id} | status=cancelled | thread=${job.threadId || "none"}`);
       } else if (action === "peek") {
-        outputs.push(
-          job.card
-            ? formatL0Card(job.card)
-            : `[codex] job_id=${id} | status=${job.status} | thread=${job.threadId || "pending"}`
-        );
+        outputs.push(lastCard ?? statusText);
       } else {
         if (job.promise) {
           const card = await Promise.race([
@@ -562,8 +699,8 @@ server.tool(
           } else {
             outputs.push(`[codex] job_id=${id} | status=still_running | thread=${job.threadId}`);
           }
-        } else if (job.card) {
-          outputs.push(formatL0Card(job.card));
+        } else {
+          outputs.push(lastCard ?? statusText);
         }
       }
     }
@@ -583,11 +720,12 @@ server.tool(
     const header = quotaGuard.formatHeader(snapshot);
     const s = settingsStore.get();
     const live = codexConfig.read();
+    const directive = formatPolicyDirective(s.dispatchMode, snapshot.level);
     return {
       content: [
         {
           type: "text",
-          text: `${header}\nplan=${snapshot.planType ?? "unknown"} | reset_credits=${snapshot.resetCreditsAvailable} | policy=${s.dispatchMode} | model=${live.model ?? "default"} | effort=${currentEffort(s.defaultEffort, live.reasoningEffort)} | worktree=${s.isolateWorktree ? "ON" : "OFF"} | write_sandbox=${s.writeSandbox}`,
+          text: `${header}\nplan=${snapshot.planType ?? "unknown"} | reset_credits=${snapshot.resetCreditsAvailable} | policy=${s.dispatchMode} | model=${live.model ?? "default"} | effort=${currentEffort(s.defaultEffort, live.reasoningEffort)} | worktree=${s.isolateWorktree ? "ON" : "OFF"} | write_sandbox=${s.writeSandbox}\n${directive}`,
         },
       ],
     };
@@ -640,17 +778,26 @@ function recordRun(
 async function executeDispatchJob(
   record: JobRecord,
   input: DispatchInput,
-  baseCwd: string,
-  quotaHeader: string,
+  prompt: string,
+  verifyCmds: string[],
+  routing: Pick<L0DigestCard, "quotaHeader" | "directive">,
   minRemainingPercent: number | null
 ): Promise<L0DigestCard> {
   const startedAt = Date.now();
+  const baseCwd = record.cwd;
   let workCwd = baseCwd;
 
   try {
     if (input.worktree) {
       workCwd = prepareWorktree(baseCwd, record.jobId);
       record.worktreePath = workCwd;
+      if (record.sandbox === "read-only") {
+        prompt = buildAnchoredPrompt(input.task, input.anchors, undefined, {
+          sandbox: record.sandbox,
+          cwd: workCwd,
+          verifyCmds,
+        });
+      }
     }
 
     const { threadId } = await rpcClient.startThread({
@@ -669,8 +816,8 @@ async function executeDispatchJob(
 
     const { turnResult, verifyResult, autoHealCount, extraLog, healSummary } = await runJobRound({
       record,
-      prompt: buildAnchoredPrompt(input.task, input.anchors, input.verify_cmd),
-      verifyCmd: input.verify_cmd,
+      prompt,
+      verifyCmds,
       autoHeal: input.auto_heal ?? 1,
       cwd: workCwd,
       timeoutSec: input.timeout_sec ?? 600,
@@ -698,11 +845,13 @@ async function executeDispatchJob(
 
     const card: L0DigestCard = {
       status: cardStatus,
+      sandbox: record.sandbox,
+      note: promptLengthNote(prompt),
       round: record.round,
       maxRounds: record.maxWhips + 1,
       threadId,
       durationSec,
-      quotaHeader,
+      ...routing,
       summary: autoHealCount > 0 && healSummary
         ? healSummary
         : turnResult.assistantText || turnResult.errorMessage || "Done.",
@@ -732,11 +881,13 @@ async function executeDispatchJob(
     }
     const card: L0DigestCard = {
       status: failedStatus,
+      sandbox: record.sandbox,
+      note: promptLengthNote(prompt),
       round: record.round,
       maxRounds: record.maxWhips + 1,
       threadId: record.threadId || "none",
       durationSec: Math.round((Date.now() - startedAt) / 1000),
-      quotaHeader,
+      ...routing,
       summary: err instanceof Error ? err.message : String(err),
       changesLabel: "none",
       autoHealCount: 0,
@@ -749,6 +900,7 @@ async function executeDispatchJob(
     record.finishedAt = Date.now();
     return card;
   } finally {
+    saveSession(record);
     maybeArchiveRunArtifacts(baseCwd, record.worktreePath);
   }
 }
@@ -756,17 +908,28 @@ async function executeDispatchJob(
 async function executeWhipRound(
   record: JobRecord,
   input: WhipInput,
-  quotaHeader: string,
+  prompt: string,
+  verifyCmds: string[],
+  routing: Pick<L0DigestCard, "quotaHeader" | "directive">,
   minRemainingPercent: number | null
 ): Promise<L0DigestCard> {
   const startedAt = Date.now();
   const workCwd = record.worktreePath ?? record.cwd;
   const prevTree = record.lastTreeHash ?? null;
 
+  if (record.worktreePath && !fs.existsSync(record.worktreePath)) {
+    throw new Error(`Worktree is no longer available: ${record.worktreePath}`);
+  }
+  if (threadsToResume.has(record.threadId)) {
+    await rpcClient.resumeThread({ threadId: record.threadId, cwd: workCwd, sandbox: record.sandbox, model: record.model });
+    threadsToResume.delete(record.threadId);
+    if (record.cancelRequested) throw new Error("Job cancelled before the turn started.");
+  }
+
   const { turnResult, verifyResult, autoHealCount, extraLog, healSummary } = await runJobRound({
     record,
-    prompt: input.feedback,
-    verifyCmd: input.verify_cmd,
+    prompt,
+    verifyCmds,
     autoHeal: 1,
     cwd: workCwd,
     timeoutSec: input.timeout_sec ?? 600,
@@ -792,11 +955,13 @@ async function executeWhipRound(
   const cardStatus = resolveCardStatus(record.cancelRequested, turnResult.status, verifyResult?.passed);
   const card: L0DigestCard = {
     status: cardStatus,
+    sandbox: record.sandbox,
+    note: promptLengthNote(prompt),
     round: record.round,
     maxRounds: record.maxWhips + 1,
     threadId: record.threadId,
     durationSec: Math.round((Date.now() - startedAt) / 1000),
-    quotaHeader,
+    ...routing,
     summary: autoHealCount > 0 && healSummary
       ? healSummary
       : turnResult.assistantText || turnResult.errorMessage || "Done.",
@@ -821,7 +986,7 @@ async function executeWhipRound(
 
 interface VerifyOptions {
   record: JobRecord;
-  verifyCmd?: string;
+  verifyCmds: string[];
   autoHeal: 0 | 1;
   cwd: string;
   timeoutSec: number;
@@ -862,18 +1027,19 @@ async function runVerifyWithAutoHeal(
   args: VerifyOptions,
   callbacks: Pick<Parameters<CodexRpcClient["runTurn"]>[0], "onTurnStarted" | "onActivity" | "onTokenUsage">
 ): Promise<{
-  verifyResult?: Awaited<ReturnType<typeof runVerifyCommand>>;
+  verifyResult?: Awaited<ReturnType<typeof runVerifyCommands>>;
   autoHealCount: number;
   extraLog: string;
   healSummary?: string;
 }> {
-  const { record } = args;
-  if (!args.verifyCmd || record.cancelRequested) {
+  const { record, verifyCmds } = args;
+  if (verifyCmds.length === 0 || record.cancelRequested) {
     return { autoHealCount: 0, extraLog: "" };
   }
 
-  record.currentActivity = { kind: "verify", detail: args.verifyCmd };
-  let verifyResult = await runVerifyCommand(args.verifyCmd, args.cwd);
+  const verifyActivity = { kind: "verify", detail: verifyCmds.join(" && ") } as const;
+  record.currentActivity = verifyActivity;
+  let verifyResult = await runVerifyCommands(verifyCmds, args.cwd);
   let autoHealCount = 0;
   let extraLog = "";
   let healSummary: string | undefined;
@@ -890,7 +1056,7 @@ async function runVerifyWithAutoHeal(
 
     const firstHash = verifyResult.errorHash;
     const healPrompt = [
-      `Verification command \`${args.verifyCmd}\` failed (exit ${verifyResult.exitCode}).`,
+      `Verification command \`${verifyResult.command}\` failed (exit ${verifyResult.exitCode}).`,
       "Fix the failure directly and keep changes minimal:",
       verifyResult.excerpt,
     ].join("\n\n");
@@ -911,8 +1077,8 @@ async function runVerifyWithAutoHeal(
     healSummary = healTurn.assistantText || healTurn.errorMessage;
     if (record.cancelRequested) return { verifyResult, autoHealCount, extraLog, healSummary };
 
-    record.currentActivity = { kind: "verify", detail: args.verifyCmd };
-    const secondVerify = await runVerifyCommand(args.verifyCmd, args.cwd);
+    record.currentActivity = verifyActivity;
+    const secondVerify = await runVerifyCommands(verifyCmds, args.cwd);
     if (secondVerify.errorHash && secondVerify.errorHash === firstHash) {
       extraLog += "\n[auto_heal_dedup] identical failure hash detected; stopping auto-heal.";
     }

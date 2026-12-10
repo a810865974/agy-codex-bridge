@@ -1,5 +1,19 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync, statSync } from "node:fs";
+import path from "node:path";
 import type { CodexModel } from "./codex-rpc.js";
-import type { EffortLevel, FileAnchor, TokenUsage } from "./types.js";
+import type { EffortLevel, FileAnchor, SandboxMode, TokenUsage } from "./types.js";
+
+export const PROMPT_WARN_CHARS = 8000;
+export const PROMPT_MAX_CHARS = 12000;
+
+let ripgrepAvailable: boolean | undefined;
+
+export function hasRipgrep(): boolean {
+  return ripgrepAvailable ??= spawnSync(process.platform === "win32" ? "where" : "which", ["rg"], {
+    stdio: "ignore",
+  }).status === 0;
+}
 
 const EFFORT_LEVELS: EffortLevel[] = ["low", "medium", "high", "ultra"];
 const titleSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -31,6 +45,15 @@ export function diffTokenUsage(curr?: TokenUsage, prev?: TokenUsage): TokenUsage
   };
 }
 
+function parseAnchorRange(lines?: string): { start: number; end: number } | undefined {
+  const match = /^(\d+)(?:-(\d+))?$/.exec(lines ?? "");
+  if (!match) return undefined;
+  const start = Number(match[1]);
+  const end = Number(match[2] ?? match[1]);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) return undefined;
+  return { start, end };
+}
+
 export function normalizeAnchors(anchors: FileAnchor[] = []): FileAnchor[] {
   const files = new Map<string, FileAnchor[]>();
   const seen = new Set<string>();
@@ -49,15 +72,13 @@ export function normalizeAnchors(anchors: FileAnchor[] = []): FileAnchor[] {
     const ranges: { path: string; start: number; end: number; notes: Set<string> }[] = [];
     const otherAnchors: FileAnchor[] = [];
     for (const anchor of fileAnchors) {
-      const match = /^(\d+)(?:-(\d+))?$/.exec(anchor.lines ?? "");
-      const start = Number(match?.[1]);
-      const end = Number(match?.[2] ?? match?.[1]);
-      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) {
+      const range = parseAnchorRange(anchor.lines);
+      if (!range) {
         otherAnchors.push(anchor);
         continue;
       }
       const note = anchor.note?.trim();
-      ranges.push({ path: anchor.path, start, end, notes: new Set(note ? [note] : []) });
+      ranges.push({ path: anchor.path, ...range, notes: new Set(note ? [note] : []) });
     }
 
     ranges.sort((a, b) => a.start - b.start || a.end - b.end);
@@ -80,12 +101,23 @@ export function normalizeAnchors(anchors: FileAnchor[] = []): FileAnchor[] {
   return normalized;
 }
 
+interface PromptOptions {
+  platform?: NodeJS.Platform;
+  sandbox?: SandboxMode;
+  cwd?: string;
+  hasRg?: boolean;
+  verifyCmds?: string[];
+}
+
 export function buildAnchoredPrompt(
   task: string,
   anchors?: FileAnchor[],
   verifyCmd?: string,
-  platform = process.platform
+  platformOrOptions?: string | PromptOptions
 ): string {
+  const options = typeof platformOrOptions === "string" ? {} : platformOrOptions ?? {};
+  const platform = typeof platformOrOptions === "string" ? platformOrOptions : options.platform ?? process.platform;
+  const { sandbox, cwd, verifyCmds } = options;
   const parts = [task];
   const normalized = normalizeAnchors(anchors);
   if (normalized.length > 0) {
@@ -94,18 +126,58 @@ export function buildAnchoredPrompt(
     );
     parts.push("Target file anchors (read these directly instead of rescanning the repo):", ...anchorLines);
   }
-  if (verifyCmd) {
-    if (normalized.length > 0) {
+  const commands = verifyCmds?.length ? verifyCmds : verifyCmd ? [verifyCmd] : [];
+  if (commands.length > 0) {
+    if (normalized.length > 0 && sandbox !== "read-only") {
       parts.push("Edit directly from the anchored ranges. Keep reads focused and let the bridge run the full verification command locally.");
     }
     parts.push(
-      `Acceptance check: \`${verifyCmd}\`. The bridge runs this full check locally at zero token cost after edits. Avoid re-running the full suite repeatedly. Run targeted checks as needed.`
+      `Acceptance check: ${commands.map((command) => `\`${command}\``).join(", ")}.`,
+      "Do NOT run the full verification suite yourself; the bridge executes verify_cmd locally at zero token cost immediately after your turn and runs 1 auto-heal round if needed. Only run a targeted single-file check when strictly necessary."
     );
   }
   if (platform === "win32") {
-    parts.push("Windows: In PowerShell ConstrainedLanguage mode, avoid .NET static calls like [Math]::Min. Use Get-Content with Select-Object -Skip/-First to read a line range.");
+    parts.push("Windows: Read file ranges with Get-Content -Encoding UTF8 <path> | Select-Object -Skip <n> -First <m>. In PowerShell ConstrainedLanguage mode, avoid .NET static calls like [Math]::Min.");
+    if (!(options.hasRg ?? hasRipgrep())) {
+      parts.push("rg is unavailable on this machine; use git grep or Select-String instead of rg.");
+    }
   }
-  return parts.join("\n\n");
+  if (sandbox === "read-only") {
+    parts.push("Read-only sandbox: Do not run disk-writing build, typecheck, or test commands to avoid EPERM. Budget 8–10 read-only tool calls at most. Prioritize structured conclusions with path:line evidence and counter-risks.");
+  }
+  const prompt = parts.join("\n\n");
+  if (sandbox === "read-only" && cwd && prompt.length < PROMPT_MAX_CHARS) {
+    return inlineAnchorSlices(prompt, normalized, cwd);
+  }
+  return prompt;
+}
+
+function inlineAnchorSlices(prompt: string, anchors: FileAnchor[], cwd: string): string {
+  const ranges = anchors.flatMap((anchor) => {
+    const range = parseAnchorRange(anchor.lines);
+    return range ? [{ anchor, ...range }] : [];
+  });
+  if (ranges.reduce((total, { start, end }) => total + end - start + 1, 0) > 100) return prompt;
+
+  let result = prompt;
+  let separator = "\n\nAnchored file excerpts (source text with line numbers):\n\n";
+  for (const { anchor, start, end } of ranges) {
+    try {
+      const filename = path.resolve(cwd, anchor.path);
+      if (!statSync(filename).isFile()) continue;
+      const lines = readFileSync(filename, "utf8").replace(/^\uFEFF/, "").split(/\r?\n/);
+      if (lines.at(-1) === "") lines.pop();
+      const slice = lines.slice(start - 1, end);
+      if (slice.length === 0) continue;
+      const excerpt = [`${anchor.path}#L${anchor.lines}`, ...slice.map((line, i) => `${start + i}: ${line}`)].join("\n");
+      if (result.length + separator.length + excerpt.length > PROMPT_MAX_CHARS) continue;
+      result += separator + excerpt;
+      separator = "\n\n";
+    } catch {
+      // Unavailable excerpts still have their original anchors in the prompt.
+    }
+  }
+  return result;
 }
 
 export function downgradeHealEffort(effort: EffortLevel): EffortLevel {

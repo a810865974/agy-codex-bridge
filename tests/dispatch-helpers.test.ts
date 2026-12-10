@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import type { CodexModel } from "../src/codex-rpc.js";
 import {
@@ -7,6 +10,8 @@ import {
   downgradeHealEffort,
   normalizeAnchors,
   normalizeRunTitle,
+  PROMPT_MAX_CHARS,
+  PROMPT_WARN_CHARS,
   resolveSupportedEffort,
 } from "../src/dispatch-helpers.js";
 import type { FileAnchor, TokenUsage } from "../src/types.js";
@@ -104,11 +109,53 @@ test("builds prompts with normalized anchors and local verification guidance", (
   assert.ok(prompt.startsWith("Update the entry point."));
   assert.match(prompt, /- src\/index\.ts#L5-9/);
   assert.match(prompt, /`npm\.cmd test`/);
-  assert.match(prompt, /bridge runs this full check locally at zero token cost after edits/);
-  assert.match(prompt, /Avoid re-running the full suite repeatedly\. Run targeted checks as needed/);
-  assert.match(prompt, /ConstrainedLanguage[^\n]*\[Math\]::Min[^\n]*Get-Content[^\n]*Select-Object -Skip\/-First/);
+  assert.ok(prompt.includes("Do NOT run the full verification suite yourself; the bridge executes verify_cmd locally at zero token cost immediately after your turn and runs 1 auto-heal round if needed. Only run a targeted single-file check when strictly necessary."));
+  assert.ok(prompt.includes("Get-Content -Encoding UTF8 <path> | Select-Object -Skip <n> -First <m>"));
   assert.equal(buildAnchoredPrompt("Task only", undefined, undefined, "linux"), "Task only");
   assert.match(buildAnchoredPrompt("Windows task", undefined, undefined, "win32"), /ConstrainedLanguage/);
+});
+
+test("uses the Windows search fallback only when ripgrep is unavailable", () => {
+  const fallback = "rg is unavailable on this machine; use git grep or Select-String instead of rg.";
+  assert.ok(buildAnchoredPrompt("Task", undefined, undefined, { platform: "win32", hasRg: false }).includes(fallback));
+  assert.ok(!buildAnchoredPrompt("Task", undefined, undefined, { platform: "win32", hasRg: true }).includes(fallback));
+  assert.ok(!buildAnchoredPrompt("Task", undefined, undefined, { platform: "linux", hasRg: false }).includes(fallback));
+});
+
+test("uses the verification list ahead of the legacy command", () => {
+  const prompt = buildAnchoredPrompt("Task", undefined, "legacy", { platform: "linux", verifyCmds: ["first", "second"] });
+  assert.match(prompt, /Acceptance check: `first`, `second`/);
+  assert.doesNotMatch(prompt, /legacy/);
+  assert.match(prompt, /Only run a targeted single-file check/);
+  assert.match(buildAnchoredPrompt("Task", undefined, "legacy", { platform: "linux", verifyCmds: [] }), /`legacy`/);
+});
+
+test("inlines numbered UTF-8 slices for read-only prompts within both budgets", (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "codex-bridge-prompt-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(cwd, "sample.txt"), "\uFEFF" +
+    Array.from({ length: 101 }, (_, i) => `第${i + 1}行`).join("\r\n") + "\r\n");
+  const options = { platform: "linux", sandbox: "read-only", cwd } as const;
+  const anchors = [
+    { path: "sample.txt", lines: "1-70" },
+    { path: "sample.txt", lines: "60-100" },
+    { path: "sample.txt", note: "general context" },
+  ];
+  const prompt = buildAnchoredPrompt("Review", anchors, undefined, options);
+  assert.match(prompt, /disk-writing build, typecheck, or test commands/);
+  assert.match(prompt, /8–10 read-only tool calls/);
+  assert.match(prompt, /path:line evidence and counter-risks/);
+  assert.match(prompt, /sample\.txt#L1-100\n1: 第1行\n2: 第2行/);
+  assert.match(prompt, /\n100: 第100行$/);
+  assert.doesNotMatch(buildAnchoredPrompt("Review", [...anchors, { path: "sample.txt", lines: "101" }], undefined, options), /Anchored file excerpts/);
+  assert.doesNotMatch(buildAnchoredPrompt("Review", anchors, undefined, { ...options, sandbox: "workspace-write" }), /Anchored file excerpts/);
+
+  const base = buildAnchoredPrompt("Review", anchors, undefined, { ...options, cwd: undefined });
+  const padded = "x".repeat(PROMPT_MAX_CHARS - prompt.length);
+  assert.equal(buildAnchoredPrompt(padded + "Review", anchors, undefined, options).length, PROMPT_MAX_CHARS);
+  assert.equal(buildAnchoredPrompt(padded + "xReview", anchors, undefined, options), padded + "x" + base);
+  assert.equal(PROMPT_WARN_CHARS, 8000);
+  assert.equal(PROMPT_MAX_CHARS, 12000);
 });
 
 test("downgrades only high and ultra reasoning efforts for healing", () => {

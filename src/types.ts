@@ -90,6 +90,7 @@ export interface DispatchInput {
   cwd?: string;
   anchors?: FileAnchor[];
   verify_cmd?: string;
+  verify_cmds?: string[];
   auto_heal?: 0 | 1;
   effort?: EffortLevel;
   sandbox?: SandboxMode;
@@ -105,6 +106,7 @@ export interface WhipInput {
   feedback: string;
   title?: string;
   verify_cmd?: string;
+  verify_cmds?: string[];
   effort?: EffortLevel;
   force?: boolean;
   timeout_sec?: number;
@@ -139,6 +141,8 @@ export interface DeltaChanges {
 /** Compact L0 digest card returned to Antigravity (capped <= 3000 chars). */
 export interface L0DigestCard {
   status: "completed" | "failed" | "timeout" | "circuit_open" | "max_rounds_reached" | "cancelled";
+  sandbox?: SandboxMode;
+  directive: string;
   round: number;
   maxRounds: number;
   threadId: string;

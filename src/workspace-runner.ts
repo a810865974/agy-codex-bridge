@@ -123,16 +123,57 @@ export function prepareWorktree(cwd: string, jobId: string): string {
 }
 
 /** Removes a detached worktree created by `prepareWorktree`. */
-export function cleanupWorktree(cwd: string, worktreePath: string): void {
+export function cleanupWorktree(cwd: string, worktreePath: string): boolean {
   try {
     execFileSync("git", ["worktree", "remove", "--force", worktreePath], {
       cwd,
       stdio: "ignore",
       timeout: 15000,
     });
+    return true;
   } catch {
-    // Best-effort cleanup.
+    return false;
   }
+}
+
+/** Removes expired bridge worktrees through Git, leaving active jobs alone. */
+export function pruneExpiredWorktrees(
+  cwd: string,
+  activeJobIds?: ReadonlySet<string>,
+  nowMs = Date.now(),
+  retentionMs = 7 * 24 * 60 * 60 * 1000
+): number {
+  const runs = path.resolve(cwd, ".codex-runs");
+  const root = path.join(runs, "worktrees");
+  let entries: fs.Dirent[];
+  try {
+    if (!fs.lstatSync(runs).isDirectory() || !fs.lstatSync(root).isDirectory()) return 0;
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+
+  const nameKey = (name: string) => process.platform === "win32" ? name.toLowerCase() : name;
+  const activeNames = new Set(Array.from(activeJobIds ?? [], nameKey));
+  const cutoff = nowMs - retentionMs;
+  let removed = 0;
+  for (const entry of entries) {
+    if (!entry.isDirectory() || activeNames.has(nameKey(entry.name))) continue;
+    const worktreePath = path.join(root, entry.name);
+    try {
+      const stat = fs.lstatSync(worktreePath);
+      if (stat.isDirectory() && stat.mtimeMs < cutoff && cleanupWorktree(cwd, worktreePath)) removed++;
+    } catch {
+      // A missing or inaccessible worktree can be skipped.
+    }
+  }
+
+  try {
+    execFileSync("git", ["worktree", "prune"], { cwd, stdio: "ignore", timeout: 15000 });
+  } catch {
+    // Git maintenance is best-effort.
+  }
+  return removed;
 }
 
 function linkWorkspaceEntry(sourceRoot: string, targetRoot: string, relPath: string): void {

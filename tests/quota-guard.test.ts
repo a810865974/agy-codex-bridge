@@ -2,12 +2,22 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
-import { QuotaGuard } from "../src/quota-guard.js";
+import test, { type TestContext } from "node:test";
+import { QuotaGuard, type RateLimitReader } from "../src/quota-guard.js";
 import { TelemetryStore } from "../src/telemetry.js";
 import type { RateLimitsPayload } from "../src/types.js";
 
-test("handles real single-weekly-window payload (primary=10080, secondary=null)", async () => {
+function tempCooldownPath(t: TestContext): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-bridge-quota-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return path.join(dir, "cooldown.json");
+}
+
+function testGuard(t: TestContext, reader: RateLimitReader, telemetry?: TelemetryStore, cacheTtlMs?: number, errorRetryTtlMs?: number) {
+  return new QuotaGuard(reader, telemetry, cacheTtlMs, errorRetryTtlMs, tempCooldownPath(t));
+}
+
+test("handles real single-weekly-window payload (primary=10080, secondary=null)", async (t) => {
   const payload: RateLimitsPayload = {
     ordinaryUsageAllowed: true,
     rateLimits: {
@@ -21,7 +31,7 @@ test("handles real single-weekly-window payload (primary=10080, secondary=null)"
     rateLimitResetCredits: { availableCount: 0, credits: [] },
   };
 
-  const guard = new QuotaGuard({ readRateLimits: async () => payload });
+  const guard = testGuard(t, { readRateLimits: async () => payload });
   const { snapshot, decision } = await guard.evaluateDispatch({ task: "test", effort: "ultra" }, 0);
 
   assert.equal(snapshot.level, "GREEN");
@@ -30,10 +40,17 @@ test("handles real single-weekly-window payload (primary=10080, secondary=null)"
   assert.equal(snapshot.windows[0].remainingPercent, 99);
   assert.equal(decision.allowed, true);
   assert.equal(decision.effectiveEffort, "ultra");
+  assert.equal(decision.maxWhips, 3);
   assert.match(guard.formatHeader(snapshot, decision), /week=99%.*guard=GREEN/);
+
+  const whip = { thread_id: "thr_1", feedback: "fix" };
+  const thirdWhip = await guard.evaluateWhip(whip, 3, decision.maxWhips, "workspace-write");
+  const fourthWhip = await guard.evaluateWhip(whip, 4, decision.maxWhips, "workspace-write");
+  assert.equal(thirdWhip.decision.allowed, true);
+  assert.equal(fourthWhip.decision.allowed, false);
 });
 
-test("handles dual-window payload (300 + 10080) and YELLOW effort downgrade + concurrency cap", async () => {
+test("handles dual-window payload (300 + 10080) and YELLOW effort downgrade + concurrency cap", async (t) => {
   const payload: RateLimitsPayload = {
     ordinaryUsageAllowed: true,
     rateLimits: {
@@ -44,7 +61,7 @@ test("handles dual-window payload (300 + 10080) and YELLOW effort downgrade + co
     },
   };
 
-  const guard = new QuotaGuard({ readRateLimits: async () => payload });
+  const guard = testGuard(t, { readRateLimits: async () => payload });
   const serial = await guard.evaluateDispatch({ task: "test", effort: "ultra" }, 0);
   assert.equal(serial.snapshot.level, "YELLOW");
   assert.equal(serial.decision.allowed, true);
@@ -54,9 +71,16 @@ test("handles dual-window payload (300 + 10080) and YELLOW effort downgrade + co
 
   const parallel = await guard.evaluateDispatch({ task: "test", worktree: true }, 1);
   assert.equal(parallel.decision.allowed, false);
+
+  const whip = { thread_id: "thr_1", feedback: "fix" };
+  const firstWhip = await guard.evaluateWhip(whip, 1, 3, "workspace-write");
+  const secondWhip = await guard.evaluateWhip(whip, 2, 3, "workspace-write");
+  assert.equal(firstWhip.decision.allowed, true);
+  assert.equal(secondWhip.decision.allowed, false);
+  assert.equal(secondWhip.decision.maxWhips, 1);
 });
 
-test("opens RED circuit when ordinaryUsageAllowed is false and allows read-only force whip", async () => {
+test("opens RED circuit when ordinaryUsageAllowed is false and allows read-only force whip", async (t) => {
   const payload: RateLimitsPayload = {
     ordinaryUsageAllowed: false,
     rateLimits: {
@@ -67,10 +91,11 @@ test("opens RED circuit when ordinaryUsageAllowed is false and allows read-only 
     },
   };
 
-  const guard = new QuotaGuard({ readRateLimits: async () => payload });
+  const guard = testGuard(t, { readRateLimits: async () => payload });
   const dispatch = await guard.evaluateDispatch({ task: "edit" }, 0);
   assert.equal(dispatch.snapshot.level, "RED");
   assert.equal(dispatch.decision.allowed, false);
+  assert.equal(dispatch.decision.maxWhips, 0);
 
   const blockedWhip = await guard.evaluateWhip(
     { thread_id: "thr_1", feedback: "fix", force: true },
@@ -89,7 +114,7 @@ test("opens RED circuit when ordinaryUsageAllowed is false and allows read-only 
   assert.equal(allowedReadOnly.decision.allowed, true);
 });
 
-test("triggers YELLOW pacing warning on >=40% 24h drop in single-weekly mode", async () => {
+test("triggers YELLOW pacing warning on >=40% 24h drop in single-weekly mode", async (t) => {
   const tmpFile = path.join(os.tmpdir(), `codex-telemetry-${Date.now()}.jsonl`);
   const store = new TelemetryStore(tmpFile);
   const now = Date.now();
@@ -122,15 +147,15 @@ test("triggers YELLOW pacing warning on >=40% 24h drop in single-weekly mode", a
     },
   };
 
-  const guard = new QuotaGuard({ readRateLimits: async () => payload }, store);
+  const guard = testGuard(t, { readRateLimits: async () => payload }, store);
   const snap = await guard.getSnapshot(true);
   assert.equal(snap.level, "YELLOW");
   assert.equal(snap.pacingWarning, "24h-burn=45%");
   fs.rmSync(tmpFile, { force: true });
 });
 
-test("falls back safely to UNKNOWN on RPC failure", async () => {
-  const guard = new QuotaGuard({
+test("falls back safely to UNKNOWN on RPC failure", async (t) => {
+  const guard = testGuard(t, {
     readRateLimits: async () => {
       throw new Error("socket closed");
     },
@@ -158,9 +183,65 @@ const redPayload: RateLimitsPayload = {
   },
 };
 
-test("coalesces concurrent reads and keeps a newer forced refresh in the cache", async () => {
+test("restores a RED cooldown without an RPC read, then refreshes and clears it at expiry", async (t) => {
+  let now = 1_000;
+  t.mock.method(Date, "now", () => now);
+  const cooldownPath = tempCooldownPath(t);
+  const payload: RateLimitsPayload = {
+    rateLimits: {
+      primary: { usedPercent: 90, windowDurationMins: 300, resetsAt: 10 },
+      secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: 100 },
+    },
+  };
+  const guard = new QuotaGuard({ readRateLimits: async () => payload }, undefined, undefined, undefined, cooldownPath);
+  const red = await guard.getSnapshot();
+  const stored = JSON.parse(fs.readFileSync(cooldownPath, "utf8"));
+  assert.equal(stored.resetsAt, 10);
+  assert.equal(stored.reason, "low_remaining_quota");
+  assert.equal(stored.fetchedAt, now);
+  assert.deepEqual(stored.windows, red.windows);
+
+  let reads = 0;
+  const restored = new QuotaGuard({ readRateLimits: async () => {
+    reads++;
+    throw new Error("socket closed");
+  } }, undefined, undefined, undefined, cooldownPath);
+  now = 9_999;
+  assert.deepEqual(await restored.getSnapshot(), red);
+  assert.equal(reads, 0);
+  assert.deepEqual(await restored.getSnapshot(true), { ...red, error: "socket closed" });
+  assert.ok(fs.existsSync(cooldownPath));
+  now = 10_000;
+  assert.equal((await restored.getSnapshot()).level, "UNKNOWN");
+  assert.equal(reads, 2);
+  assert.equal(fs.existsSync(cooldownPath), false);
+});
+
+test("ignores an invalid store and clears a valid RED cooldown on a fresh non-RED snapshot", async (t) => {
+  t.mock.method(Date, "now", () => 1_000);
+  const cooldownPath = tempCooldownPath(t);
+  fs.writeFileSync(cooldownPath, '{"resetsAt":999999}');
+  let payload = redPayload;
+  let reads = 0;
+  const guard = new QuotaGuard({ readRateLimits: async () => {
+    reads++;
+    return payload;
+  } }, undefined, undefined, undefined, cooldownPath);
+
+  assert.equal((await guard.getSnapshot()).level, "RED");
+  assert.equal(reads, 1);
+  assert.ok(fs.existsSync(cooldownPath));
+  payload = greenPayload;
+  assert.equal((await guard.getSnapshot(true)).level, "GREEN");
+  assert.equal(reads, 2);
+  assert.equal(fs.existsSync(cooldownPath), false);
+  assert.equal((await guard.getSnapshot()).level, "GREEN");
+  assert.equal(reads, 2);
+});
+
+test("coalesces concurrent reads and keeps a newer forced refresh in the cache", async (t) => {
   const resolveReads: Array<(payload: RateLimitsPayload) => void> = [];
-  const guard = new QuotaGuard({
+  const guard = testGuard(t, {
     readRateLimits: () => new Promise((resolve) => resolveReads.push(resolve)),
   });
 
@@ -177,7 +258,7 @@ test("coalesces concurrent reads and keeps a newer forced refresh in the cache",
   resolveReads[0](greenPayload);
   assert.equal(await olderRead, newerSnapshot);
   assert.equal(await coalescedRead, newerSnapshot);
-  assert.equal(await guard.getSnapshot(), newerSnapshot);
+  assert.deepEqual(await guard.getSnapshot(), newerSnapshot);
   assert.equal(resolveReads.length, 2);
 });
 
@@ -185,9 +266,14 @@ test("retries a failed RED refresh early and preserves RED only within its reten
   let now = 1_000;
   t.mock.method(Date, "now", () => now);
   let reads = 0;
-  const guard = new QuotaGuard({
+  const guard = testGuard(t, {
     readRateLimits: async () => {
-      if (++reads === 1) return redPayload;
+      if (++reads === 1) {
+        return {
+          ordinaryUsageAllowed: false,
+          rateLimits: { primary: null, secondary: null },
+        };
+      }
       throw new Error("socket closed");
     },
   }, undefined, 100);
@@ -221,7 +307,7 @@ test("returns UNKNOWN after a failed GREEN refresh and honors the configured ret
   let now = 1_000;
   t.mock.method(Date, "now", () => now);
   let reads = 0;
-  const guard = new QuotaGuard({
+  const guard = testGuard(t, {
     readRateLimits: async () => {
       if (++reads === 2) throw new Error("socket closed");
       return greenPayload;

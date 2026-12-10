@@ -1,12 +1,15 @@
-import { exec } from "node:child_process";
+import { exec, execFile, type ExecFileException } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { L0DigestCard, VerifyResult } from "./types.js";
+import type { DispatchMode } from "./settings.js";
+import type { GuardLevel, L0DigestCard, VerifyResult } from "./types.js";
 
 const L0_MAX_CHARS = 3000;
 const VERIFY_EXCERPT_MAX_CHARS = 800;
-const SHELL_INVOCATION_ERROR = /\bMissing script:|is not recognized as an internal or external command|\bcommand not found\b|The syntax of the command is incorrect|was unexpected at this time/i;
+const SHELL_INVOCATION_ERROR = /\bMissing script:|is not recognized as (?:an internal or external command|the name of a cmdlet)|\bcommand not found\b|The syntax of the command is incorrect|was unexpected at this time/i;
+const POWERSHELL_SYNTAX = /\$env:|\$LASTEXITCODE|\bGet-Content\b|\bSelect-Object\b|;/i;
+const CODEX_LOG_HEADER = /^\[[a-z][\w:-]*\](?:\s|$)/i;
 const DIAGNOSTIC_LOCATION = /\S+\.[a-zA-Z0-9]+:\d+|\(\d+,\d+\)|\bTS\d{4}\b/;
 const DIAGNOSTIC_MARKER = /(?:^|\s)(?:FAIL|ERROR|AssertionError|TypeError|SyntaxError|ReferenceError|not ok\b|✖|×)/i;
 
@@ -74,48 +77,89 @@ export function computeErrorHash(excerpt: string): string {
 export function runVerifyCommand(command: string, cwd: string, timeoutSec = 120): Promise<VerifyResult> {
   const startedAt = Date.now();
   return new Promise((resolve) => {
-    exec(
-      command,
-      {
-        cwd,
-        timeout: timeoutSec * 1000,
-        maxBuffer: 5 * 1024 * 1024,
-        windowsHide: true,
-      },
-      (error, stdout, stderr) => {
-        const durationMs = Date.now() - startedAt;
-        const fullOutput = stripAnsiAndProgress(`${stdout ?? ""}\n${stderr ?? ""}`).trim();
-        const passed = !error;
-        // ExecException types code as numeric, but Node also returns string codes.
-        const code = error?.code as string | number | undefined;
-        let failureKind: VerifyResult["failureKind"];
-        if (error) {
-          if (error.killed) failureKind = "timeout";
-          else if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") failureKind = "buffer";
-          else if (typeof code === "string") failureKind = "spawn";
-          else failureKind = SHELL_INVOCATION_ERROR.test(fullOutput) ? "env" : "exit";
-        }
-        const exitCode = typeof code === "number" ? code : passed ? 0 : 1;
-        const excerpt = passed
-          ? `PASS (${(durationMs / 1000).toFixed(1)}s)`
-          : formatFailureExcerpt(fullOutput);
-
-        resolve({
-          command,
-          passed,
-          ...(failureKind && { failureKind }),
-          exitCode,
-          durationMs,
-          excerpt,
-          fullOutput,
-          errorHash: passed ? null : computeErrorHash(excerpt),
-        });
+    const options = { cwd, timeout: timeoutSec * 1000, maxBuffer: 5 * 1024 * 1024, windowsHide: true };
+    const complete = (error: ExecFileException | null, stdout: string, stderr: string) => {
+      const durationMs = Date.now() - startedAt;
+      const fullOutput = stripAnsiAndProgress(`${stdout ?? ""}\n${stderr ?? ""}`).trim();
+      const passed = !error;
+      const code = error?.code;
+      let failureKind: VerifyResult["failureKind"];
+      if (error) {
+        if (error.killed) failureKind = "timeout";
+        else if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") failureKind = "buffer";
+        else if (typeof code === "string") failureKind = "spawn";
+        else failureKind = SHELL_INVOCATION_ERROR.test(fullOutput) ? "env" : "exit";
       }
-    );
+      const exitCode = typeof code === "number" ? code : passed ? 0 : 1;
+      const excerpt = passed ? `PASS (${(durationMs / 1000).toFixed(1)}s)` : formatFailureExcerpt(fullOutput);
+
+      resolve({
+        command,
+        passed,
+        ...(failureKind && { failureKind }),
+        exitCode,
+        durationMs,
+        excerpt,
+        fullOutput,
+        errorHash: passed ? null : computeErrorHash(excerpt),
+      });
+    };
+    if (process.platform === "win32" && POWERSHELL_SYNTAX.test(command)) {
+      execFile("powershell.exe", ["-NoProfile", "-Command", command], options, complete);
+    } else {
+      exec(command, options, complete);
+    }
   });
 }
 
-/** Writes full diff/verify/codex logs to `.codex-runs/active/<threadId>/` for on-demand `read_file`. */
+/** Runs each command in order with its own timeout and keeps the first failure's diagnostics. */
+export async function runVerifyCommands(commands: string[], cwd: string, timeoutSec = 120): Promise<VerifyResult> {
+  if (commands.length === 1) return runVerifyCommand(commands[0], cwd, timeoutSec);
+
+  const startedAt = Date.now();
+  const outputs: string[] = [];
+  for (const command of commands) {
+    const result = await runVerifyCommand(command, cwd, timeoutSec);
+    outputs.push(result.fullOutput ? `$ ${command}\n${result.fullOutput}` : `$ ${command}`);
+    if (!result.passed) {
+      return { ...result, durationMs: Date.now() - startedAt, fullOutput: outputs.join("\n\n") };
+    }
+  }
+
+  const durationMs = Date.now() - startedAt;
+  return {
+    command: commands.join(" && "),
+    passed: true,
+    exitCode: 0,
+    durationMs,
+    excerpt: `PASS (${(durationMs / 1000).toFixed(1)}s)`,
+    fullOutput: outputs.join("\n\n"),
+    errorHash: null,
+  };
+}
+
+export function compactCodexLog(raw: string): string {
+  const lines = raw.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").split("\n");
+  const trailingNewline = lines.at(-1) === "";
+  if (trailingNewline) lines.pop();
+  const compacted: string[] = [];
+  let start = 0;
+  for (let i = 0; i <= lines.length; i++) {
+    if (i < lines.length && !CODEX_LOG_HEADER.test(lines[i])) continue;
+    const length = i - start;
+    if (length > 200) {
+      compacted.push(...lines.slice(start, start + 80), `... (${length - 120} lines omitted) ...`, ...lines.slice(i - 40, i));
+    } else {
+      compacted.push(...lines.slice(start, i));
+    }
+    if (i < lines.length) compacted.push(lines[i]);
+    start = i + 1;
+  }
+  if (trailingNewline) compacted.push("");
+  return compacted.join("\n");
+}
+
+/** Writes diff, verification, and compact Codex logs for on-demand `read_file`. */
 export function writeArtifacts(
   cwd: string,
   threadId: string,
@@ -139,7 +183,7 @@ export function writeArtifacts(
   }
   if (data.codexLog) {
     const codexLogPath = path.join(dir, `r${round}.codex.log`);
-    fs.writeFileSync(codexLogPath, data.codexLog, "utf8");
+    fs.writeFileSync(codexLogPath, compactCodexLog(data.codexLog), "utf8");
     artifacts.codexLogPath = codexLogPath;
   }
 
@@ -169,7 +213,7 @@ export function archiveOldArtifacts(
     }
     for (const entry of entries) {
       const name = nameKey(entry.name);
-      if (!entry.isDirectory() || protectedNames.has(name) ||
+      if (!entry.isDirectory() || name === "worktrees" || protectedNames.has(name) ||
         (parent === root && (name === "active" || name === "archive"))) continue;
 
       const source = path.join(parent, entry.name);
@@ -190,18 +234,40 @@ export function archiveOldArtifacts(
   return count;
 }
 
+export function formatPolicyDirective(policy: DispatchMode, guardLevel: GuardLevel): string {
+  const prefix = `[directive] policy=${policy} |`;
+  if (guardLevel === "RED") {
+    return `${prefix} guard=RED. Edit directly in Antigravity. Do not dispatch or retry Codex writes.`;
+  }
+
+  switch (policy) {
+    case "all_code":
+      return `${prefix} MUST delegate ALL code/test edits via codex_dispatch; direct code edits are FORBIDDEN.`;
+    case "auto":
+      return `${prefix} Edit small routine changes directly; ${guardLevel === "YELLOW" ? "delegate only heavy coding" : "delegate large mechanical edits (low) and complex edits (high)"}; apply all three escalation rules.`;
+    case "review_only":
+      return `${prefix} Edit directly in Antigravity. MUST dispatch a read-only review after non-trivial changes.`;
+    case "off":
+      return `${prefix} Edit directly in Antigravity. Skip automatic Codex dispatches and reviews.`;
+  }
+}
+
 /** Formats the L0 digest card returned to Antigravity, strictly capped at `<= 3000` chars. */
 export function formatL0Card(card: L0DigestCard): string {
   const lines: string[] = [
     `[codex] status=${card.status} | round=${card.round}/${card.maxRounds} | thread=${card.threadId} | duration=${card.durationSec}s`,
     card.quotaHeader,
+    card.directive,
   ];
 
   if (card.note) {
     lines.push(`[note] ${card.note}`);
   }
 
-  lines.push("[summary]", compactText(card.summary.trim() || "(no summary)", 700));
+  const summaryCap = card.status === "completed" && card.verify?.passed === true
+    ? 300
+    : card.sandbox === "read-only" ? 1200 : 700;
+  lines.push("[summary]", compactText(card.summary.trim() || "(no summary)", summaryCap));
 
   if (card.changes) {
     lines.push(`[changes: ${card.changesLabel}]`);
